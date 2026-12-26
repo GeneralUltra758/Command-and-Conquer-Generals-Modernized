@@ -130,6 +130,8 @@ public:
 		Bool																		fire;							///< the template's FireLook: each particle's age and seed go in v2
 		Bool																		blueFire;					///< Black Napalm uses the negative sign of the same packed value
 		Bool																		hardEdge;					///< ParticleSystem::isAttachedToMine: no soft particle fade (Insert_Sorted_Billboards)
+		Bool nozzleFlare, trailSmoke;
+		Coord3D nozzle;					///< resolved on the render thread before the billboard jobs
 	};
 
 	/// One particle the sun's smoke map can take, as the last particle update left it.

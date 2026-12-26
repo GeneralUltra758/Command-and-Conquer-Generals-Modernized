@@ -47,6 +47,8 @@
 #include "WW3D2/camera.h"
 #include "WW3D2/ww3d.h"
 #include "W3DDevice/GameClient/W3DSmoothMotion.h"
+#include "W3DDevice/GameClient/W3DProjectileTrail.h"
+#include "Common/DrawModule.h"
 #include "WW3D2/dx8wrapper.h"
 #include "WW3D2/dx11runtime.h"
 #include "Platform/SunShadow.h"
@@ -942,6 +944,52 @@ static RGBColor smokeTintFor( ParticleSystem *sys )
 /// would spend more on the interlocked claim than the work is worth
 static const Int BILLBOARD_FILLS_PER_CLAIM = 4;
 
+// A missile's fire line can feed a lens flare, which in turn feeds a smoke ribbon.
+// The Tomahawk, SCUD and TOW carry the smoke ribbon directly. Only the root rides
+// the projectile. Its drawable ID was captured before the overlapping logic tick.
+static bool projectileNozzle(ParticleSystem *streak, ProjectileTrail::Nozzle &nozzle)
+{
+	if (TheGlobalData->m_classicGraphics || !streak->isUsingStreak() || !streak->isEmitting())
+		return false;
+	ParticleSystem *root = streak;
+	while (root->getMaster())
+		root = root->getMaster();
+	if (!root->isUsingStreak() || root->getPriority() != WEAPON_TRAIL || !root->isEmitting() ||
+		root->getAttachedObject() == INVALID_ID || root->getAttachedObjectDrawableForDraw() == INVALID_DRAWABLE_ID)
+		return false;
+	const Drawable *draw = TheGameClient->findDrawableByID(root->getAttachedObjectDrawableForDraw());
+	if (!draw || !draw->isKindOf(KINDOF_PROJECTILE) || draw->isDrawableEffectivelyHidden() ||
+		draw->getFullyObscuredByShroud())
+		return false;
+	for (const DrawModule **module = draw->getDrawModules(); module && *module; ++module)
+	{
+		const ObjectDrawInterface *model = (*module)->getObjectDrawInterface();
+		OBBoxClass box;
+		if (model && model->clientOnly_getRenderObjBoundBox(&box) && ProjectileTrail::nozzleFromBox(box, nozzle))
+			return true;
+	}
+	return false;
+}
+
+static bool projectileFlare(ParticleSystem *sys)
+{
+	ParticleSystem *master = sys->getMaster();
+	return master && master->isUsingStreak() && master->getPriority() == WEAPON_TRAIL &&
+		master->getAttachedObject() != INVALID_ID && sys->getShaderType() == ParticleSystemInfo::ADDITIVE &&
+		sys->getParticleTypeName().startsWithNoCase("EXLnzFlar");
+}
+
+static bool flarePosition(ParticleSystem *sys, Coord3D &position)
+{
+	ProjectileTrail::Nozzle nozzle;
+	if (!projectileFlare(sys) || !projectileNozzle(sys->getMaster(), nozzle))
+		return false;
+	position.x = nozzle.position.X;
+	position.y = nozzle.position.Y;
+	position.z = nozzle.position.Z;
+	return true;
+}
+
 static VertexFormatXYZNDUV2 blendWaterClipVertex(const VertexFormatXYZNDUV2 &a,
 	const VertexFormatXYZNDUV2 &b, float t)
 {
@@ -964,6 +1012,7 @@ static void fillBillboards( Int index, void *context )
 	BillboardFillJob *job = (BillboardFillJob *)context;
 	W3DParticleSystemManager::BillboardFill &fill = job->fills[ index ];
 	Int drawn = 0, quads = 0, sampleIndex = 0;
+	Int extraRoom = fill.trailSmoke ? fill.rangeCapacity - fill.capacity : 0;
 	SmokeLight lights[ SMOKE_LIGHTS_PER_SYSTEM ];
 	const Int lightCount = pickSmokeLights( fill.system, job->lights, job->lightCount, lights );
 	const ParticleSystemInfo::ParticleShaderType shaderType = fill.system->getShaderType();
@@ -975,7 +1024,7 @@ static void fillBillboards( Int index, void *context )
 		const W3DParticleSystemManager::WaterClipSample *water = fill.waterClips && sampleIndex < fill.waterClipCount
 			? &fill.waterClips[sampleIndex] : NULL;
 		++sampleIndex;
-		const Coord3D *pos = p->getPosition();
+		const Coord3D *pos = fill.nozzleFlare ? &fill.nozzle : p->getPosition();
 		const Real psize = p->getSize();
 
 		//Cull particle to edges of screen and terrain.
@@ -1011,6 +1060,27 @@ static void fillBillboards( Int index, void *context )
 		const unsigned packed = DX8Wrapper::Convert_Color_Clamp( Vector4( red, green, blue, alpha ) );
 		// The orientation table's index wraps, as it did on Windows (Platform/MsvcFloatCasts.h).
 		const uint8 orientation = floatToByteAsMsvc( p->getAngle() * 255.0f / (2.0f * PI) );
+		// Fill sparse intervals under the white ribbon. Never take a slot from an
+		// authored puff or create a simulation particle just to fill a picture.
+		if (extraRoom > 0 && p->m_systemPrev)
+		{
+			Particle *prev = p->m_systemPrev;
+			const Coord3D &a = *prev->getPosition();
+			const Vector3 from(a.x, a.y, a.z), delta = Vector3(pos->x, pos->y, pos->z) - from;
+			const Real spacing = 0.5f * (prev->getSize() + psize);
+			const Int extra = std::min(extraRoom, ProjectileTrail::extraPuffs(delta.Length2(), spacing));
+			for (Int j = 1; j <= extra; ++j)
+			{
+				const Real t = (Real)j / (extra + 1);
+				const Real size = prev->getSize() * (1.0f - t) + psize * t;
+				const Real opacity = (prev->getAlpha() * (1.0f - t) + p->getAlpha() * t) * 0.65f * fill.fade;
+				const unsigned colorAtSample = DX8Wrapper::Convert_Color_Clamp(Vector4(red, green, blue, opacity));
+				VertexFormatXYZNDUV2 *card = fill.range.Vertices + quads++ * 4;
+				PointGroupClass::Write_Billboard(card, job->view, from + delta * t, size, orientation, colorAtSample, glow);
+				for (Int k = 0; k < 4; ++k) { card[k].u2 = size; card[k].v2 = 0.0f; }
+			}
+			extraRoom -= extra;
+		}
 		VertexFormatXYZNDUV2 clipped[8];
 		VertexFormatXYZNDUV2 *quad = fill.waterClips ? clipped : fill.range.Vertices + quads * 4;
 		PointGroupClass::Write_Billboard( quad, job->view, Vector3( pos->x, pos->y, pos->z ), psize,
@@ -3670,6 +3740,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		const Int particles = (Int)sys->getParticleCount();
 		fill.fade = fade;
 		fill.system = sys;
+		fill.nozzleFlare = flarePosition(sys, fill.nozzle);
 		fill.capacity = (particles < (Int)MAX_POINTS_PER_GROUP) ? particles : (Int)MAX_POINTS_PER_GROUP;
 		const auto water = m_waterClipRanges.find(sys->getSystemID());
 		if (water != m_waterClipRanges.end())
@@ -3677,7 +3748,12 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			fill.waterClips = &m_waterClipSamples[water->second.first];
 			fill.waterClipCount = (Int)water->second.second;
 		}
-		const Int room = fill.capacity * (fill.waterClips ? 2 : 1);
+		fill.trailSmoke = !TheGlobalData->m_classicGraphics && !fill.waterClips && fill.capacity > 1 &&
+			sys->getShaderType() == ParticleSystemInfo::ALPHA &&
+			!sys->getTemplate()->getName().compareNoCase("ReforgedMissileGreySmoke");
+		const Int room = fill.trailSmoke
+			? std::min((Int)MAX_POINTS_PER_GROUP, fill.capacity + (fill.capacity - 1) * ProjectileTrail::MaxExtraPuffs)
+			: fill.capacity * (fill.waterClips ? 2 : 1);
 		fill.rangeCapacity = std::min(room, (Int)MAX_POINTS_PER_GROUP);
 		fill.fieldIncrement = ( sys->getPriority() == AREA_EFFECT && sys->m_isGroundAligned != FALSE ) ? 1 : 0;
 		fill.drawn = 0;
@@ -3902,6 +3978,9 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		SmokeLight lights[ SMOKE_LIGHTS_PER_SYSTEM ];
 		const Int lightCount = pickSmokeLights( sys, fillJob.lights, fillJob.lightCount, lights );
 		const RGBColor tint = smokeTintFor( sys );
+		Coord3D flare;
+		const bool nozzleFlare = flarePosition(sys, flare);
+		const Particle *lastDrawn = NULL;
 #if ZH_MODERN_WATER
 		const bool submergedBubbles=sys->isUsingStreak() && TheWaterRenderObj &&
 			WaterFoamParticlePolicy::SameResource(sys->getTemplate()->getName().str(),"SubmarineBubbleTrail") &&
@@ -3910,7 +3989,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		//set-up all the per-particle
 		for (Particle *p = sys->getFirstParticle(); p; p = p->m_systemNext)
 		{
-			pos = p->getPosition();
+			pos = nozzleFlare ? &flare : p->getPosition();
 			psize = p->getSize();
 
 			//Cull particle to edges of screen and terrain.
@@ -3924,6 +4003,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 				continue;
 
 			m_fieldParticleCount += fieldParticleIncrement;
+			lastDrawn = p;
 			
 			//@todo lorenzen sez: use pointer arithmetic for these arrays
 			personalities[count] = p->getPersonality();
@@ -3970,6 +4050,14 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			}
 		}
 
+		// Do not bridge to a clipped or budget-truncated end. The short extra segment
+		// follows the same rendered nozzle as the flare, including on unblended frames.
+		const Int particleCount = count;
+		ProjectileTrail::Nozzle nozzle;
+		if (count && lastDrawn == sys->getLastParticle() && projectileNozzle(sys, nozzle))
+			count = ProjectileTrail::join(nozzle, posArray, sizeArray, RGBAArray, personalities, count,
+				MAX_POINTS_PER_GROUP, sys->getShaderType() == ParticleSystemInfo::ALPHA);
+
 		if ( count == 0 )
 			continue;	//this system has no particles to render
 
@@ -3980,9 +4068,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 		{
 			m_streakLine->Reset_Line();
 
-			// The Reforged look draws the streak smooth (StreakRendererClass::RenderSmoothStreak, streakRender.cpp
-			// has why), on both devices; Classic keeps EA's.  The head stays on the newest particle: pulled back
-			// toward the smooth-motion model it left a gap behind the rocket's nozzle (2026-11-21 proof).
+			// Modern draws a smooth ribbon through the smoke and its temporary nozzle point.
 			m_streakLine->Set_Smooth( !TheGlobalData->m_classicGraphics );
 
 			m_streakLine->Set_Texture( texture );
@@ -4074,7 +4160,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 
 		/// @todo lorenzen sez: this should be debug only:
 		//add particle count to total
-		m_onScreenParticleCount += count;
+		m_onScreenParticleCount += particleCount;
 
 	/*
 		// draw the wind vector for this particle system on the screen
@@ -4288,7 +4374,9 @@ void W3DParticleSystemManager::drainGpuDeaths( UnsignedInt now )
 Bool W3DParticleSystemManager::spawnGpuParticle( ParticleSystem *system, const ParticleInfo *info )
 {
 	// Classic can come on mid-match, after the system was made eligible; its spawns go to the CPU
-	if (m_gpuRefused || TheGlobalData->m_classicGraphics)
+	// A nozzle flare needs this picture's model transform. The overflow ring
+	// evaluates free particles from their birth position and has no model.
+	if (m_gpuRefused || TheGlobalData->m_classicGraphics || projectileFlare(system))
 		return FALSE;
 	const UnsignedInt slot = gpuSlotFor( system );
 	if (slot == GPU_NO_SLOT)

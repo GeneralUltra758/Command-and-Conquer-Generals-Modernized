@@ -810,6 +810,7 @@ public:
 	void takeAttachForUpdate( Int localPlayerIndex );
 	const Coord3D *getWindOriginOffset( void ) const { return m_attachWindOffsetSet ? &m_attachWindOffset : NULL; }
 	ObjectID getAttachedDrawableObjectForDraw( void ) const { return m_attachedDrawableObjectForDraw; }
+	DrawableID getAttachedObjectDrawableForDraw( void ) const { return m_attachedObjectDrawableForDraw; }
 	ObjectID getFireWallLauncher() const { return m_fireWallLauncher; }
 	void updateParticlesMark( void );			///< job-safe: integrate every particle and mark the ones that die
 	Bool reapAndFinishUpdate( void );			///< remove the marked particles and finish; return false if the system is done

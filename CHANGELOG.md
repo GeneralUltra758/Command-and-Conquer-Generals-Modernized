@@ -9,6 +9,10 @@ tracks which Linux features were accepted upstream.
 
 ## Windows and Linux unreleased
 
+- In Modern graphics, missile exhaust follows the tail through turns and
+  between game updates. The glow stays attached at higher frame rates,
+  and fast rockets leave fewer gaps between smoke puffs.
+
 - Bomb Trucks now fade smoothly without a brief flash when they change
   disguise or a detector reveals them.
 
