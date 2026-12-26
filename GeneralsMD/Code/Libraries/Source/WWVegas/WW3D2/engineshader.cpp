@@ -1514,6 +1514,10 @@ float4 main(Input input) : SV_Target
             if(c.x>2.5) {
                 float waterDepth=min(depth,rotorBedDepth);
                 float wet=smoothstep(0.04,0.95,waterDepth);
+                if(c.x>=9.5) {
+                    wreckReaction(reaction,delta,radius,b,c,wet,footprint);
+                    continue;
+                }
                 // Pressure waves steepen in the shallows before dying out
                 // on the bank. Heat and field opacity keep their old fade.
                 if(c.x==3.0) wet*=1.0+0.38*(1.0-smoothstep(3.0,14.0,waterDepth));
@@ -2281,6 +2285,11 @@ float4 main(Input input) : SV_Target
     generatedFoam=waterFoamFreshClumps(wavePosition,generatedFoam,foamFootprint,time,0.54);
     float freshFoam=max(hullEffects.x,generatedFoam);
 )HLSL";
+    if(aircraftRipples) hlsl+=R"HLSL(
+    // Sinking hulls share the existing lit, filtered vessel foam material.
+    if(reaction.hullFoam>0.0)
+        freshFoam=max(freshFoam,waterFoamContactPatches(wavePosition,reaction.hullFoam,foamFootprint,time));
+)HLSL";
     if(physicalRotor) hlsl+=R"HLSL(    // Ground-locked physical coverage joins fresh hull wash before the common
     // pores and lit vessel material. Old mode-2 diffuse green is authored colour.
     float rotorFoam=max(waterRotorPhysicalFoam(input.Diffuse.g),waterAircraftFoam(wavePosition,baseLevel));
@@ -2377,7 +2386,11 @@ float4 main(Input input) : SV_Target
         highlight*=1.0-0.90*ford.w;
     }
     float3 surface = lerp(body, reflection, visibleFresnel) + highlight;
-    if(materialBubbleWeight>0.0) {
+)HLSL";
+    if(aircraftRipples) hlsl+=R"HLSL(
+    surface=lerp(surface,reaction.film.rgb*(0.15+0.85*daylight*sunVisible),reaction.film.a);
+)HLSL";
+    hlsl+=R"HLSL(    if(materialBubbleWeight>0.0) {
         float film=saturate(materialBubbles.rim*0.16+materialBubbles.cap*0.045+materialBubbles.ripple*0.065)*materialBubbleWeight;
         surface=lerp(surface,modernWaterBubbleFilm(MaterialColor.rgb)*(0.12+0.88*daylight*sunVisible),film);
     }

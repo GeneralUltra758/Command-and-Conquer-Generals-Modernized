@@ -4,12 +4,12 @@
 #include <array>
 #include <cmath>
 
-// Client-side surface events. Only short impacts are saved. The live fields
+// Client-side surface events. Impacts and sinking hulls are saved. Live fields
 // are sampled from their damage modules again after a reload or fog change.
 namespace WaterInteractions {
 enum Kind : unsigned char {
     // 0..2 are the existing rotor, jet and aircraft impact packet kinds.
-    Pressure=3, Heat, Poison, Beta, Gamma, Radiation, Disabled
+    Pressure=3, Heat, Poison, Beta, Gamma, Radiation, Disabled, Wreck, SubmergedWreck
 };
 
 struct Point { float x=0, y=0, z=0; };
@@ -112,6 +112,9 @@ struct Event {
     Point at;
     float radius, strength, seconds, duration;
     Kind kind;
+    struct Hull {
+        float heading,halfBeam,immersion,after;
+    } hull{};
 
     // Share the geometry with the shader. Both use world units.
     float progress() const { return duration>0 ? std::clamp(seconds/duration,0.f,1.f) : 0.f; }
@@ -130,6 +133,15 @@ struct Event {
 struct Frame {
     std::array<Event,2*WaterAircraftRipple::MaxEvents> events{};
     unsigned count=0;
+    // These rotations are applied to the displayed model only. The object
+    // and its collision, pathfinding and saved transform remain untouched.
+    struct List { unsigned id; float roll,pitch,drop; };
+    std::array<List,12> lists{};
+    unsigned listCount=0;
+    const List *listFor(unsigned id) const {
+        for(unsigned i=0;i<listCount;++i) if(lists[i].id==id) return &lists[i];
+        return nullptr;
+    }
     struct Steam { Point at; float radius,density; };
     std::array<Steam,24> steam{};
     unsigned steamCount=0;
@@ -219,6 +231,7 @@ struct Frame {
         }
         const unsigned first=used;
         float bedLo[2]{},bedHi[2]{};
+        bool haveBed=false;
         auto expand=[&](const Event &e) {
             const float p[]={e.at.x,e.at.y};
             const float bed=e.bedRadius();
@@ -226,9 +239,11 @@ struct Frame {
                 const float lo=p[k]-e.radius,hi=p[k]+e.radius;
                 packet[1][k]=used ? (std::min)(packet[1][k],lo) : lo;
                 packet[1][k+2]=used ? (std::max)(packet[1][k+2],hi) : hi;
-                bedLo[k]=used==first ? p[k]-bed : (std::min)(bedLo[k],p[k]-bed);
-                bedHi[k]=used==first ? p[k]+bed : (std::max)(bedHi[k],p[k]+bed);
+                if(e.kind==Wreck || e.kind==SubmergedWreck) continue;
+                bedLo[k]=!haveBed ? p[k]-bed : (std::min)(bedLo[k],p[k]-bed);
+                bedHi[k]=!haveBed ? p[k]+bed : (std::max)(bedHi[k],p[k]+bed);
             }
+            if(e.kind!=Wreck && e.kind!=SubmergedWreck) haveBed=true;
         };
         // Keep the existing packet and single-impact layout. If a salvo
         // overflows, two pressure fronts can share one level and one row
@@ -261,11 +276,15 @@ struct Frame {
             b[1]=e.kind==Pressure ? e.width() : 0.f;
             b[2]=e.strength; b[3]=e.seconds;
             c[0]=float(e.kind); c[1]=e.duration; c[2]=c[3]=0;
+            if(e.kind==Wreck || e.kind==SubmergedWreck) {
+                b[0]=std::cos(e.hull.heading); b[1]=std::sin(e.hull.heading);
+                c[1]=e.hull.immersion; c[2]=e.hull.halfBeam; c[3]=e.hull.after;
+            }
             expand(e);
             ++used;
         }
         packet[0][0]=float(used);
-        if(used>first) {
+        if(haveBed) {
             packet[0][1]=.5f*(std::max)(bedHi[0]-bedLo[0],bedHi[1]-bedLo[1])+.01f;
             packet[0][2]=.5f*(bedHi[0]+bedLo[0]);
             packet[0][3]=.5f*(bedHi[1]+bedLo[1]);

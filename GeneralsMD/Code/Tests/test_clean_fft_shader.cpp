@@ -16,6 +16,7 @@ TEST(water_without_an_event_packet_keeps_the_ambient_clock) {
         CHECK(pixel.find("modernWaterBubbles(wavePosition,time,footprint)")!=std::string::npos);
         CHECK(pixel.find("bubbleTime")==std::string::npos);
         CHECK(pixel.find("waterReaction(")==std::string::npos);
+        CHECK(pixel.find("wreckReaction(")==std::string::npos);
     }
 }
 
@@ -46,6 +47,8 @@ TEST(clean_shader_stages_compile_with_split_cache_bindings) {
         CHECK(pixel.find("pressureProfile(reach,age)")!=std::string::npos);
         CHECK(pixel.find("second ? world.xy-b.xy : delta")!=std::string::npos);
         CHECK(pixel.find("waterReaction(reaction,world.xy,offset,reach,profile")!=std::string::npos);
+        CHECK(pixel.find("wreckReaction(reaction,delta,radius,b,c,wet,footprint)")!=std::string::npos);
+        CHECK(pixel.find("surface=lerp(surface,reaction.film.rgb")!=std::string::npos);
         CHECK(pixel.find("waterBedReaction(scene,bottom.xy,baseLevel,baseLevel-bottom.z,terrainMask")!=std::string::npos);
         CHECK(pixel.find("foam=max(foam,reaction.foam)")!=std::string::npos);
         CHECK(pixel.find("body=lerp(body,reaction.stain.rgb")!=std::string::npos);
@@ -97,6 +100,7 @@ TEST(aircraft_ripples_compile_in_river_shader) {
     CHECK(pixel.find("pressureProfile(reach,age)")!=std::string::npos);
     CHECK(pixel.find("second ? world.xy-b.xy : delta")!=std::string::npos);
     CHECK(pixel.find("waterReaction(reaction,world.xy,offset,reach,profile")!=std::string::npos);
+    CHECK(pixel.find("wreckReaction(reaction,delta,radius,b,c,wet,footprint)")!=std::string::npos);
     CHECK(pixel.find("waterBedReaction(scene,bottom.xy,baseLevel,baseLevel-bottom.z,terrainMask")!=std::string::npos);
     CHECK(pixel.find("foam=max(foam,reaction.foam)")!=std::string::npos);
     CHECK(pixel.find("body=lerp(body,reaction.stain.rgb")!=std::string::npos);

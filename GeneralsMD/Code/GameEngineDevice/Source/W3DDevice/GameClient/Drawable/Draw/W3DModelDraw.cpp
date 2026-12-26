@@ -56,6 +56,7 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/FXList.h"
 #include "GameClient/AircraftEffects.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/PlayerColorScheme.h"
 #include "GameClient/Shadow.h"
@@ -3724,6 +3725,9 @@ void W3DModelDraw::recalcBonesForClientParticleSystems()
 				// At a water entry they obscure the splash; keep its smaller fire/smoke and synced
 				// damage, but never create these two surface sprites. All dry/other napalm FX survive.
 				const Bool wetCrashFire = drawable->isWetAircraftCrashFireForDraw();
+				// Model particles are rebuilt on load. A timed wreck effect has already used part of its life.
+				const unsigned wreckAge = m_curState->m_particleSysBones.empty() ? 0 :
+					WaterInteractions::takeWreckEmitterAge(drawable->getID());
 				for (std::vector<ParticleSysBoneInfo>::const_iterator it = m_curState->m_particleSysBones.begin(); it != m_curState->m_particleSysBones.end(); ++it)
 				{
 					if (disabled) continue;
@@ -3735,6 +3739,7 @@ void W3DModelDraw::recalcBonesForClientParticleSystems()
 					if (sys != NULL) 
 					{
 						if (aircraftCrash) sys->setAircraftSurfaceEffect();
+						if (wreckAge) WaterInteractions::resumeWreckEmitter(*sys,wreckAge);
 						Coord3D pos;
 						pos.zero();
 						Real rotation = 0.0f;

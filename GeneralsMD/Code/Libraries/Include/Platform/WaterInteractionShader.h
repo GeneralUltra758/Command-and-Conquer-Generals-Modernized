@@ -8,11 +8,85 @@ inline const char *ShadingSource() {
 struct SurfaceReaction {
     float2 slope;
     float foam;
+    float hullFoam;
     float trough;
     float boil;
     float clock;
     float4 stain;
+    float4 film;
 };
+// b = heading vector, remaining strength and age in game seconds.
+// c = kind, fraction submerged, half beam and time since the deck went under.
+// Keep the moving froth and the much slower surface residue independent.
+void wreckReaction(inout SurfaceReaction r,float2 delta,float reach,float4 b,float4 c,
+                   float wet,float footprint)
+{
+    [branch] if(wet<=0.0 || dot(delta,delta)>=reach*reach) return;
+    float2 side=float2(-b.y,b.x);
+    float2 p=float2(dot(delta,b.xy),dot(delta,side));
+    bool submerged=c.x>10.5;
+    float age=b.w, after=max(c.w,0.0), sink=c.y;
+    float breath=submerged ? smoothstep(0.35,1.3,age) : 1.0;
+    float surge=c.w<0.0 ? 0.0 : 1.0-smoothstep(0.0,2.4,after);
+    float gain=b.z*wet*breath;
+    float halfLength=reach/2.15;
+    float beam=max(c.z,halfLength*0.19);
+    float2 drift=float2(0.42,-0.23)*min(age,22.0);
+    float2 q=p-drift;
+    float eddy=oceanNoise(q*0.075+float2(-0.15,0.13)*age);
+    float patch=oceanNoise(q*0.036+0.74*eddy+float2(0.045,-0.052)*age);
+    float2 axis=float2(0.83*halfLength,0.86*beam);
+    // Measure wash across the beam, even near the bow. Scaling a radial
+    // ring by the hull length would send thick white lobes out of each end.
+    float cap=max(0.0,abs(p.x)-max(axis.x-axis.y,0.0));
+    float d=length(float2(cap,p.y))/axis.y;
+    float2 radial=delta*rsqrt(max(dot(delta,delta),0.01));
+    float2 swirl=float2(-radial.y,radial.x);
+    float edge=d-0.95+(patch-0.5)*0.32;
+    float turbulence=gain*(1.0-smoothstep(1.0,submerged ? 5.0 : 4.0,after));
+    [branch] if(turbulence>0.0) {
+        float churn=sin(edge*8.0-age*5.2+eddy*4.4);
+        float lace=smoothstep(0.18,0.8,eddy*0.54+patch*0.46+0.14*churn);
+        float wake=1.0-smoothstep(0.01,0.44+0.21*sink,abs(edge-after*0.12));
+        float vent=1.0-smoothstep(0.12,1.05,d+(patch-0.5)*0.42);
+        float first=1.0-smoothstep(0.0,2.3,age);
+        float wash=wake*(0.46+0.52*sink+0.43*first)+vent*(0.17+surge+0.25*sink);
+        float mass=turbulence*min(wash,1.5);
+        r.slope+=mass*(radial*(0.17*churn-0.22*surge)+swirl*(0.48*(patch-0.5)));
+        r.hullFoam=max(r.hullFoam,saturate(mass*(0.1+0.53*lace)*(submerged ? 0.43 : 0.68)));
+        r.trough=max(r.trough,saturate(mass*(0.23+0.68*surge)));
+        float air=turbulence*(vent*(submerged ? 1.6 : 0.8)+wake*(0.48+0.62*sink));
+        if(air>r.boil) {r.boil=air; r.clock=age;}
+    }
+    // Bits of wreckage ride the slick. Generate them in hull-local cells
+    // so they drift continuously across camera cuts and saved games.
+    [branch] if(submerged || age<0.3) return;
+    float spread=smoothstep(0.3,8.0,age);
+    float2 zone=q/(axis*float2(1.05+0.4*spread,1.6+0.86*spread));
+    float oil=gain*smoothstep(0.3,2.0,age)*
+        (1.0-smoothstep(0.34,1.06,length(zone)+(patch-0.5)*0.71));
+    [branch] if(oil<=0.0) return;
+    float3 sheen=lerp(float3(0.008,0.017,0.022),float3(0.056,0.039,0.058),
+                     smoothstep(0.47,0.74,patch+0.14*eddy));
+    float opacity=oil*(0.52+0.44*eddy);
+    float spacing=clamp(beam*0.54,7.0,11.0)*(1.0+0.34*spread);
+    float2 cell=q/spacing;
+    float2 key=floor(cell);
+    float seed=oceanHash(key);
+    float2 jitter=float2(oceanHash(key+7.0),oceanHash(key-12.0));
+    float2 local=frac(cell)-0.5+0.41*(jitter-0.5);
+    float theta=6.28*jitter.x+0.24*sin(1.3*age+seed*4.0);
+    float2 dir=float2(cos(theta),sin(theta));
+    float2 uv=float2(dot(local,dir),dot(local,float2(-dir.y,dir.x)));
+    float2 extent=float2(0.062+0.145*jitter.y,0.031+0.057*jitter.x);
+    float dist=max(abs(uv.x+0.4*uv.y)-extent.x,abs(uv.y)-extent.y+0.18*uv.x);
+    float aa=clamp(footprint/spacing,0.012,0.14);
+    float chip=(1.0-smoothstep(-aa,aa,dist))*smoothstep(0.60,0.82,seed);
+    float rim=smoothstep(0.36,1.0,uv.y/extent.y);
+    sheen=lerp(sheen,float3(0.018,0.013,0.009)+0.12*rim,chip);
+    opacity=lerp(opacity,saturate(oil*1.55),chip);
+    if(opacity>r.film.a) r.film=float4(sheen,opacity);
+}
 // Two pressure waves can share a packet slot in a barrage. Use the same
 // profile as Event::front and Event::width on the displaced mesh.
 float2 pressureProfile(float radius,float t) {
@@ -46,7 +120,7 @@ float3 waterBedReaction(float3 scene,float2 p,float level,float depth,float terr
     [loop] for(int i=0;i<(int)bounds.x && i<aircraftRippleMaxEvents;++i) {
         int j=i*aircraftRippleEventRegisters;
         float4 a=AircraftRippleEvents[j], b=AircraftRippleEvents[j+1], c=AircraftRippleEvents[j+2];
-        if(abs(level-a.z)>2.0 || c.x<2.5) continue;
+        if(abs(level-a.z)>2.0 || c.x<2.5 || c.x>8.5) continue;
         float2 delta=p-a.xy;
         if(c.x==3.0 && c.w>0.0) {
             sediment=max(sediment,pressureBed(delta,a.w,c.z,c.y,grainOffset));

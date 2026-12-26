@@ -1,25 +1,43 @@
 #include "PreRTS.h"
 #include "GameClient/WaterInteractions.h"
 #include "Common/GlobalData.h"
+#include "Common/LogicThread.h"
+#include "Common/ModManager.h"
 #include "Common/Snapshot.h"
+#include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
+#include "GameClient/Drawable.h"
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/ParticleSys.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/Locomotor.h"
+#include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/ContainModule.h"
+#include "GameLogic/Module/HelicopterSlowDeathUpdate.h"
+#include "GameLogic/Module/SlowDeathBehavior.h"
+#include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
 #include "Platform/FireSmokePolicy.h"
 #include "Platform/ModernWaterBuild.h"
+#include "Platform/NavalDestruction.h"
+#include "Platform/WaterFoamParticlePolicy.h"
+#include "Platform/WaterHullContact.h"
 
 #include <cstdio>
 #include <cstdlib>
 
 namespace WaterInteractions {
 namespace {
+bool navalTrace() {
+    static const bool active=std::getenv("ZH_NAVAL_TRACE")!=nullptr;
+    return active;
+}
 // This block is optional and client-only. Do not serialize a GPU packet or a
 // list of hazard owners. Their lifetimes already belong to the simulation.
 struct State final : Snapshot {
     History history;
+    VesselLosses losses;
     Frame next, current;
     struct Vent { Point at; int tick; };
     std::array<Vent,48> vents{};
@@ -32,12 +50,22 @@ struct State final : Snapshot {
     std::array<Contact,128> fields{};
 
     void crc(Xfer *) override {}
-    void loadPostProcess() override {}
+    void loadPostProcess() override {
+        // The game has rebound saved object IDs to the new drawables by now.
+        // Arm only the wreck's first particle setup, never a later model state.
+        if(!enabled() || !TheGameLogic) return;
+        for(unsigned i=0;i<losses.count;++i) {
+            auto &v=losses.items[i];
+            if(!v.hull || v.hullStart<0) continue;
+            const auto *obj=TheGameLogic->findObjectByID(ObjectID(v.hull));
+            if(obj && obj->getDrawable()) v.restoredDrawable=obj->getDrawable()->getID();
+        }
+    }
     void xfer(Xfer *x) override {
         const bool loading=x->getXferMode()==XFER_LOAD;
         if(loading) reset();
-        XferVersion version=1;
-        x->xferVersion(&version,1);
+        XferVersion version=losses.count ? 3 : 1;
+        x->xferVersion(&version,3);
         x->xferInt(&history.observer);
         x->xferInt(&history.tick);
         x->xferUnsignedInt(&history.count);
@@ -59,6 +87,32 @@ struct State final : Snapshot {
             if(!p.valid() || p.start>history.tick || flags>3 ||
                std::abs(p.at.x)>1.e6f || std::abs(p.at.y)>1.e6f || std::abs(p.at.z)>1.e6f)
                 throw XFER_INVALID_PARAMETERS;
+        }
+        if(version<2) return;
+        x->xferUnsignedInt(&losses.count);
+        if(losses.count>losses.items.size()) throw XFER_INVALID_PARAMETERS;
+        for(unsigned i=0;i<losses.count;++i) {
+            auto &v=losses.items[i];
+            x->xferUnsignedInt(&v.ship);
+            x->xferUnsignedInt(&v.hull);
+            x->xferReal(&v.at.x);
+            x->xferReal(&v.at.y);
+            x->xferReal(&v.at.z);
+            x->xferReal(&v.heading);
+            x->xferReal(&v.halfLength);
+            x->xferReal(&v.halfBeam);
+            x->xferReal(&v.freeboard);
+            x->xferReal(&v.draft);
+            x->xferInt(&v.start);
+            x->xferInt(&v.gone);
+            if(version>=3) x->xferInt(&v.hullStart);
+            UnsignedByte sub=v.submerged;
+            x->xferUnsignedByte(&sub);
+            v.submerged=sub!=0;
+            if(sub>1 || !v.valid(history.tick)) throw XFER_INVALID_PARAMETERS;
+            if(loading && navalTrace())
+                std::fprintf(stderr,"naval-restore: tick=%d ship=%u hull=%u start=%d gone=%d\n",
+                    history.tick,v.ship,v.hull,v.start,v.gone);
         }
     }
 };
@@ -182,6 +236,89 @@ void throwSpray(const Pulse &p) {
             emit(at,scale*(.48f+i*.042f),scale*(.75f+i*.055f),false);
     }
 }
+
+void beginLoss(VesselLoss v) {
+    if(!enabled() || !TheGameLogic || !visible(v.at)) return;
+    auto &s=state();
+    const float rate=LOGICFRAMES_PER_GAME_SECOND_REAL;
+    const int viewer=TheObserverCamera.getShroudPlayerIndex();
+    v.start=int(TheGameLogic->getFrame());
+    if(s.history.observer!=viewer || v.start<s.history.tick) reset();
+    if(s.history.tick!=v.start) s.history.advance(v.start,viewer,rate);
+    if(!s.losses.add(v)) return;
+    // The existing weapon and the hull share a pressure wave where possible.
+    // A submerged loss releases air, without an above-water explosion.
+    if(!v.submerged) s.history.add({v.at,v.wave(false),v.start,Pressure,true},rate);
+    if(navalTrace())
+        std::fprintf(stderr,"naval-start: tick=%d ship=%u x=%.1f y=%.1f z=%.1f length=%.1f beam=%.1f deck=%.1f sub=%d rate=%g\n",
+            v.start,v.ship,v.at.x,v.at.y,v.at.z,2*v.halfLength,2*v.halfBeam,v.freeboard,int(v.submerged),rate);
+}
+
+bool sinking(const Object &object) {
+    for(auto **m=object.getBehaviorModules();*m;++m) {
+        const auto *death=(*m)->getSlowDeathBehaviorInterface();
+        UnsignedInt left=0;
+        Bool active=FALSE;
+        if(death && death->getSinkForDraw(left,active)) return active;
+    }
+    return false;
+}
+
+void updateLosses(State &s,int now,float rate,Frame *picture) {
+    unsigned n=0;
+    for(unsigned i=0;i<s.losses.count;++i) {
+        auto &v=s.losses.items[i];
+        if(!v.alive(now,rate)) continue;
+        const Object *object=TheGameLogic->findObjectByID(ObjectID(v.hull ? v.hull : v.ship));
+        const bool present=object && !object->isDestroyed();
+        float immersion=0,fall=0;
+        if(present) {
+            const auto &p=*object->getPosition();
+            if(v.gone<0) {
+                v.at.x=p.x;
+                v.at.y=p.y;
+                v.heading=object->getOrientation();
+            }
+            immersion=v.descent(p.z,sinking(*object));
+            if(!v.hull && !v.submerged && std::abs(p.z-v.at.z)<v.freeboard) {
+                static const NameKeyType falling=NAMEKEY("HelicopterSlowDeathBehavior");
+                const auto *death=static_cast<const HelicopterSlowDeathBehavior *>(object->findUpdateModule(falling));
+                if(death) fall=v.pendingFall(now,rate,death->pendingImpactDeadlineForDraw());
+            }
+        }
+        // Never follow a moving wreck through fog, onto dry land or down
+        // a different water layer. No off-camera particle or delayed burst.
+        float level=0;
+        if(!visible(v.at) || !TheTerrainLogic->isUnderwater(v.at.x,v.at.y,&level) ||
+           std::abs(level-v.at.z)>2.f) continue;
+        if(v.advance(now,rate,present,immersion)) {
+            if(!v.submerged) s.history.add({v.at,v.wave(true),now,Pressure,true},rate);
+            if(navalTrace())
+                std::fprintf(stderr,"naval-final: tick=%d ship=%u age=%.3f immersion=%.3f\n",
+                    now,v.ship,v.age(now,rate),immersion);
+        }
+        if(picture) v.draw(*picture,now,rate,immersion,fall);
+        if(navalTrace() && (now%15==0 || now==v.start))
+            std::fprintf(stderr,"naval-frame: tick=%d ship=%u hull=%u z=%.3f immersion=%.3f tail=%.3f list=%u rate=%g fall=%.3f\n",
+                now,v.ship,v.hull,present ? object->getPosition()->z : -999.f,
+                immersion,v.tail(now,rate),picture ? picture->listCount : 0u,rate,fall);
+        s.losses.items[n++]=v;
+    }
+    s.losses.count=n;
+}
+
+bool advanceWater(State &s,int now,float rate,Frame *picture) {
+    if(!enabled() || !TheTerrainLogic || !ThePartitionManager) {
+        if(s.history.tick>=0) reset();
+        return false;
+    }
+    const int viewer=TheObserverCamera.getShroudPlayerIndex();
+    if(s.history.observer!=viewer || now<s.history.tick) reset();
+    s.history.advance(now,viewer,rate);
+    if(picture) picture->count=picture->steamCount=picture->listCount=0;
+    if(s.losses.count) updateLosses(s,now,rate,picture);
+    return true;
+}
 } // namespace
 
 bool enabled() {
@@ -191,14 +328,103 @@ bool enabled() {
 void reset() {
     auto &s=state();
     s.history={};
+    s.losses={};
     s.next=s.current={};
     s.ventCount=s.sprayCount=0;
     s.sprayTick=-1;
     s.fields={};
 }
 Snapshot *snapshot() { return &state(); }
-bool empty() { return !state().history.count; }
+bool empty() { return !state().history.count && !state().losses.count; }
 const Frame &published() {return state().current;}
+
+unsigned takeWreckEmitterAge(unsigned drawable) {
+    auto &s=state();
+    return s.losses.takeEmitterAge(drawable,s.history.tick);
+}
+
+void resumeWreckEmitter(ParticleSystem &system,unsigned age) {
+    if(!age || system.isSystemForever()) return;
+    WreckEmitterTime time{system.getInitialDelayLeft(),system.getSystemLifetimeLeft()};
+    time.elapse(age);
+    system.setInitialDelay(time.delay);
+    system.setSystemLifetime(time.life);
+    if(navalTrace())
+        std::fprintf(stderr,"naval-emitter: age=%u delay=%u remaining=%u\n",age,time.delay,time.life);
+}
+
+WaterFoamParticlePolicy::Vessel vesselRole(const Object &object) {
+    using WaterFoamParticlePolicy::Vessel;
+    const auto *ai=object.getAI();
+    const auto surfaces=ai ? ai->getLocomotorSet().getValidSurfaces() : NO_SURFACES;
+    // Scripted ships with no locomotor can still declare hull ripples.
+    if(surfaces==NO_SURFACES) return Vessel::SurfaceShip;
+    const auto *loco=ai->getCurLocomotor();
+    if(!loco || loco->getAppearance()!=LOCO_HOVER ||
+       (loco->getBehaviorZ()!=Z_SURFACE_RELATIVE_HEIGHT && loco->getBehaviorZ()!=Z_FIXED_SURFACE_RELATIVE_HEIGHT) ||
+       !(loco->getPreferredHeight()>0 && loco->getPreferredHeight()<=WaterHullContact::MaxHoverHeight))
+        return Vessel::Surface;
+    const auto *contain=object.getContain();
+    return WaterFoamParticlePolicy::HoverRole(surfaces==LOCOMOTORSURFACE_WATER,
+        surfaces==(LOCOMOTORSURFACE_GROUND|LOCOMOTORSURFACE_WATER),object.isKindOf(KINDOF_BOAT),
+        object.isKindOf(KINDOF_TRANSPORT),contain ? contain->getContainMax() : 0);
+}
+
+void vesselDeath(const Object &ship) {
+    if(!enabled() || !TheTerrainLogic || !TheGameLogic || ship.isContained() ||
+       ship.isKindOf(KINDOF_HULK) || ship.isKindOf(KINDOF_PROJECTILE) ||
+       ship.isKindOf(KINDOF_AIRCRAFT) || ship.isKindOf(KINDOF_INFANTRY) ||
+       ship.isKindOf(KINDOF_MINE) || ship.isKindOf(KINDOF_DEMOTRAP)) return;
+    using namespace WaterFoamParticlePolicy;
+    const bool boat=ship.isKindOf(KINDOF_BOAT) || ship.isKindOf(KINDOF_AIRCRAFT_CARRIER);
+    if(!boat) {
+        // A ferry can be a TRANSPORT without BOAT or VEHICLE. Use the full
+        // locomotor set so a tank in a ford cannot qualify in water mode.
+        const bool transport=ship.isKindOf(KINDOF_TRANSPORT);
+        if(!transport && !ship.isKindOf(KINDOF_VEHICLE)) return;
+        const auto *ai=ship.getAI();
+        if(!ai || (ai->getLocomotorSet().getValidSurfaces()!=LOCOMOTORSURFACE_WATER &&
+                   !(transport && vesselRole(ship)==Vessel::LandingCraft))) return;
+    }
+    const auto &p=*ship.getPosition();
+    VesselLoss v;
+    v.at={p.x,p.y,p.z};
+    if(!TheTerrainLogic->isUnderwater(p.x,p.y,&v.at.z) || p.z>v.at.z+12.f ||
+       (p.z>v.at.z && TheTerrainLogic->findBridgeAt(&p))) return;
+    const auto *draw=ship.getDrawable();
+    if(!draw || draw->isDrawableEffectivelyHidden() || draw->getStealthLook()==STEALTHLOOK_INVISIBLE) return;
+    const auto &g=ship.getGeometryInfo();
+    v.ship=ship.getID();
+    v.heading=ship.getOrientation();
+    v.size(g.getMajorRadius(),g.getMinorRadius(),g.getMaxHeightAbovePosition());
+    v.submerged=p.z<v.at.z-(std::max)(4.f,v.freeboard) ||
+        VesselFor(Mods::current().replaceWaterOverlays(true),boat,
+            ship.testStatus(OBJECT_STATUS_STEALTHED),ship.getTemplate()->getName().str())==Vessel::Submerged;
+    LogicThread::callAfterTick([v]{beginLoss(v);});
+}
+
+void vesselWreck(const Object &source,const Object &replacement) {
+    if(!enabled() || !(source.isKindOf(KINDOF_BOAT) || source.isKindOf(KINDOF_VEHICLE) ||
+       source.isKindOf(KINDOF_TRANSPORT) || source.isKindOf(KINDOF_AIRCRAFT_CARRIER) ||
+       source.isKindOf(KINDOF_HULK))) return;
+    // Some INIs start the KindOf list with NONE, which ends parsing before
+    // BOAT and HULK. A floating, dying shell still identifies itself by its
+    // modules. Never take a launched weapon, crew or unrelated debris.
+    if(!replacement.isKindOf(KINDOF_HULK)) {
+        static const NameKeyType floats=NAMEKEY("FloatUpdate");
+        if(!replacement.findUpdateModule(floats) || replacement.isKindOf(KINDOF_VEHICLE)) return;
+        bool slowDeath=false;
+        for(auto **m=replacement.getBehaviorModules();*m;++m)
+            if((*m)->getSlowDeathBehaviorInterface()) {slowDeath=true;break;}
+        if(!slowDeath) return;
+    }
+    const unsigned parent=source.getID(),wreck=replacement.getID();
+    // Use the actual creator, never the nearest object on a crowded coast.
+    LogicThread::callAfterTick([parent,wreck]{
+        if(TheGameLogic && state().losses.link(parent,wreck,int(TheGameLogic->getFrame())) && navalTrace())
+            std::fprintf(stderr,"naval-bind: tick=%d parent=%u hull=%u\n",int(TheGameLogic->getFrame()),parent,wreck);
+    });
+}
 
 void hit(const Coord3D &at,const VegetationEffects::Hit &hit,bool fallback) {
     if(hit.timedFlame || !enabled() || !TheTerrainLogic || !TheGameLogic || !(hit.radius>0)) return;
@@ -223,17 +449,18 @@ void hit(const Coord3D &at,const VegetationEffects::Hit &hit,bool fallback) {
             tick,unsigned(kind),at.x,at.y,p.at.z,radius,int(fallback));
 }
 
+void advanceUndrawnTick() {
+    auto &s=state();
+    if(!s.losses.count || !TheGameLogic) return;
+    // Keep the crossing time and pressure pulse on the simulation clock.
+    // Leave the published packet and particle emission to the next picture.
+    advanceWater(s,int(TheGameLogic->getFrame()),LOGICFRAMES_PER_GAME_SECOND_REAL,nullptr);
+}
+
 void beginFields(int now) {
     auto &s=state();
-    if(!enabled() || !TheTerrainLogic || !ThePartitionManager) {
-        if(s.history.tick>=0) reset();
-        return;
-    }
     const float fps=LOGICFRAMES_PER_GAME_SECOND_REAL;
-    const int viewer=TheObserverCamera.getShroudPlayerIndex();
-    if(s.history.observer!=viewer || now<s.history.tick) reset();
-    s.history.advance(now,viewer,fps);
-    s.next.count=s.next.steamCount=0;
+    if(!advanceWater(s,now,fps,&s.next)) return;
     if(s.sprayTick!=now) {s.sprayCount=0;s.sprayTick=now;}
     unsigned n=0;
     for(unsigned i=0;i<s.ventCount;++i)

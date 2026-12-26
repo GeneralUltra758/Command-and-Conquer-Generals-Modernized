@@ -3,7 +3,10 @@
 #include "Platform/WaterInteractions.h"
 
 class Snapshot;
+class Object;
+class ParticleSystem;
 struct Coord3D;
+namespace WaterFoamParticlePolicy { enum class Vessel; }
 
 namespace WaterInteractions {
 bool enabled();
@@ -11,8 +14,18 @@ void reset();
 Snapshot *snapshot();
 bool empty();
 
+// Shared by the hull renderer and the death path for low-hover landing craft.
+WaterFoamParticlePolicy::Vessel vesselRole(const Object &object);
+unsigned takeWreckEmitterAge(unsigned drawable);
+void resumeWreckEmitter(ParticleSystem &system,unsigned age);
+
+// Logic entry points copy the ship's dimensions and defer all client work.
+void vesselDeath(const Object &ship);
+void vesselWreck(const Object &parent,const Object &wreck);
+
 // Call only at the client read barrier or in an after-tick callback.
 void hit(const Coord3D &at,const VegetationEffects::Hit &hit,bool fallback=false);
+void advanceUndrawnTick();
 void beginFields(int now);
 void field(const Coord3D &at,const VegetationEffects::Hit &hit,int born,int expires,
            unsigned owner,bool underwater,float level);

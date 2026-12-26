@@ -1,5 +1,6 @@
 #include "test_harness.h"
 #include "Platform/WaterInteractions.h"
+#include "Platform/NavalDestruction.h"
 #include "Platform/FireSmokePolicy.h"
 #include "Vegetation/VegetationEvents.h"
 
@@ -15,6 +16,172 @@ std::vector<uint8_t> coast() {
 }
 constexpr veg::Vec offshore{315,335,0}, beach{335,335,0}, tree{375,335,0};
 constexpr float rates[]={7.5f,15.f,20.f,24.f,30.f,36.f,45.f,60.f,90.f,120.f};
+VesselLoss ship(unsigned id) {
+    VesselLoss v;
+    v.ship=id;
+    v.at={125,260,10};
+    v.start=100;
+    v.size(85,20,40);
+    return v;
+}
+}
+
+TEST(naval_losses_follow_their_own_replacement_only) {
+    VesselLosses losses;
+    CHECK(losses.add(ship(11)) && losses.add(ship(12)));
+    CHECK(!losses.add(ship(12)));
+    CHECK(!losses.link(13,40,101));
+    CHECK(losses.link(12,40,101) && losses.link(11,41,101));
+    CHECK(!losses.link(11,42,102)); // another piece of debris
+    CHECK(losses.items[0].hull==41 && losses.items[1].hull==40);
+    CHECK(losses.link(40,43,105)); // a second stage of the same wreck
+    CHECK(losses.items[1].hull==43 && losses.items[1].hullStart==105);
+    for(unsigned i=losses.count;i<losses.items.size();++i) CHECK(losses.add(ship(100+i)));
+    CHECK(!losses.add(ship(500)));
+    losses.items[0].gone=110;
+    CHECK(!losses.link(41,42,111));
+    auto later=ship(500);
+    later.start=120;
+    CHECK(losses.add(later) && losses.items[0].ship==500 && losses.items[1].hull==43);
+}
+
+TEST(naval_reload_does_not_restart_expired_model_effects) {
+    VesselLosses losses;
+    CHECK(losses.add(ship(11)));
+    CHECK(!losses.link(11,40,99));
+    CHECK(losses.link(11,40,152));
+    auto &v=losses.items[0];
+    CHECK(!v.valid(151) && v.valid(152));
+    v.restoredDrawable=37;
+    CHECK(!losses.takeEmitterAge(40,639)); // object and drawable IDs are distinct
+    const unsigned age=losses.takeEmitterAge(37,639);
+    CHECK(age==487 && !losses.takeEmitterAge(37,640));
+    WreckEmitterTime smoke{100,450};
+    smoke.elapse(45);
+    CHECK(smoke.delay==55 && smoke.life==450);
+    smoke.elapse(age-45);
+    CHECK(!smoke.delay && smoke.life==63);
+    smoke.elapse(300);
+    CHECK(!smoke.delay && !smoke.life);
+    WreckEmitterTime flames{85,480};
+    flames.elapse(565);
+    CHECK(!flames.delay && !flames.life);
+    v.restoredDrawable=37;
+    CHECK(losses.link(40,41,800) && !losses.takeEmitterAge(37,810));
+}
+
+TEST(naval_destruction_uses_game_seconds_for_immediate_and_animated_deaths) {
+    for(float rate:rates) {
+        auto fast=ship(3);
+        const int end=fast.start+int(std::ceil(.85f*rate));
+        CHECK(!fast.advance(end-1,rate,false,0));
+        CHECK(fast.advance(end,rate,false,0));
+        CHECK(!fast.advance(end+1,rate,false,0));
+        CHECK(fast.gone==end);
+        CHECK(fast.alive(end,rate));
+        CHECK(!fast.alive(end+int(std::ceil(fast.lifetime()*rate)),rate));
+        auto animated=ship(4);
+        const int last=animated.start+int(std::ceil(5.f*rate));
+        CHECK(!animated.advance(last-1,rate,true,0));
+        Frame frame;
+        animated.draw(frame,last-1,rate,.65f);
+        CHECK(!frame.listFor(animated.ship)); // leave the authored roll alone
+        CHECK(animated.advance(last,rate,false,0));
+        CHECK(!ship(5).alive(100+int(60*rate),rate));
+    }
+}
+
+TEST(naval_reload_retains_resting_draft_and_submerges_once) {
+    for(float rate:rates) {
+        auto live=ship(5);
+        live.hull=19;
+        CHECK(live.descent(0,false)==0 && live.draft==10);
+        CHECK(live.descent(0,true)==0); // hulk origin at bed, not surface
+        const float halfway=live.descent(-.5f*live.freeboard,true);
+        CHECK(std::abs(halfway-.5f)<.0001f);
+        const int now=live.start+int(14*rate);
+        CHECK(!live.advance(now,rate,true,halfway));
+        Frame frame;
+        live.draw(frame,now,rate,halfway);
+        CHECK(frame.listFor(19) && frame.listFor(19)->roll>0 && frame.listFor(19)->pitch>0);
+        CHECK(frame.events[0].kind==Wreck && frame.events[0].hull.after<0);
+        auto restored=live;
+        const int last=now+int(10*rate);
+        CHECK(restored.advance(last,rate,true,restored.descent(-live.freeboard-.01f,true)));
+        CHECK(!restored.advance(last+1,rate,false,0));
+        const auto after=restored;
+        Frame residue;
+        after.draw(residue,last+1,rate,2);
+        CHECK(residue.listCount==0 && residue.count==1);
+        CHECK(residue.events[0].hull.after==1.f/rate && residue.events[0].hull.immersion==1);
+    }
+}
+
+TEST(naval_fall_uses_only_the_end_of_an_unfinished_impact_timer) {
+    for(float rate:rates) {
+        auto v=ship(14);
+        const int end=v.start+int(15.f*rate);
+        const int late=end-int(rate);
+        CHECK(v.pendingFall(v.start,rate,end)==0);
+        CHECK(v.pendingFall(late,rate,0)==0);
+        const float fall=v.pendingFall(late,rate,end);
+        CHECK(fall>0 && fall<1 && v.pendingFall(late+1,rate,end)>fall);
+        Frame frame;
+        v.draw(frame,late,rate,0,fall);
+        CHECK(frame.listFor(v.ship) && frame.listFor(v.ship)->drop>0);
+        CHECK(frame.events[0].hull.immersion==fall && frame.events[0].hull.after<0);
+        CHECK(!v.advance(late,rate,true,0) && v.advance(end,rate,false,0));
+        CHECK(v.pendingFall(end,rate,end)==0);
+        v=ship(14);
+        v.hull=19;
+        CHECK(v.pendingFall(late,rate,end)==0);
+    }
+}
+
+TEST(naval_packet_preserves_aircraft_and_keeps_surface_residue_off_the_bed) {
+    using namespace WaterAircraftRipple;
+    auto v=ship(7);
+    v.heading=1.57079633f;
+    v.hull=87;
+    v.submerged=true;
+    Frame frame;
+    v.draw(frame,130,30,.6f);
+    CHECK(frame.listCount==0 && frame.count==1);
+    float packet[Registers][4]={};
+    packet[2][0]=-321;
+    CHECK(frame.append(packet,1)==2 && packet[0][1]==0);
+    const unsigned j=HeaderRegisters+EventRegisters;
+    CHECK(packet[2][0]==-321 && packet[j][0]==v.at.x && packet[j][2]==v.at.z);
+    CHECK(std::abs(packet[j+1][0])<.0001f && packet[j+1][1]==1 && packet[j+1][3]==1);
+    CHECK(packet[j+2][0]==SubmergedWreck && packet[j+2][1]==.6f && packet[j+2][2]==20);
+    frame.add({{825,415,10},40,.5f,1,2,Pressure});
+    CHECK(frame.append(packet,1)==3);
+    CHECK(packet[0][1]<10.f && packet[0][2]==825 && packet[0][3]==415);
+    frame.prepareCrests();
+    CHECK(frame.crestCount==0);
+}
+
+TEST(naval_snapshot_rejects_bad_ids_sizes_and_timestamps) {
+    auto v=ship(9);
+    CHECK(v.valid(100) && !v.valid(99));
+    CHECK(!ship(0).valid(100) && !ship(~0u).valid(100));
+    v.gone=101;
+    CHECK(!v.valid(100) && v.valid(101));
+    v.gone=98;
+    CHECK(!v.valid(101));
+    v=ship(9); v.at.z=std::numeric_limits<float>::quiet_NaN();
+    CHECK(!v.valid(110));
+    v=ship(9); v.heading=std::numeric_limits<float>::infinity();
+    CHECK(!v.valid(110));
+    v=ship(9); v.halfBeam=-5;
+    CHECK(!v.valid(110));
+    v=ship(9); v.draft=12345;
+    CHECK(!v.valid(110));
+    v=ship(9); v.size(10000,5000,800);
+    CHECK(v.valid(110) && v.halfLength==160 && v.wave(false)<=115);
+    const float large=v.wave(true);
+    v.size(0,0,0);
+    CHECK(v.valid(110) && v.wave(true)<large);
 }
 
 TEST(offshore_pressure_and_fallout_clip_to_the_bank) {

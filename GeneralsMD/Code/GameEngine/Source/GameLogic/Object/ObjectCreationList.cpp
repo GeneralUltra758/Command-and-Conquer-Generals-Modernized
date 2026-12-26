@@ -48,6 +48,7 @@
 #include "Common/GameLOD.h"
 
 #include "GameClient/Drawable.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameClient/FXList.h"
 #include "GameClient/ParticleSys.h"
 #include "GameClient/Shadow.h"
@@ -999,6 +1000,8 @@ protected:
 	) const
 	{
 		obj->setProducer(sourceObj);
+		if (sourceObj && m_nameAreObjects)
+			WaterInteractions::vesselWreck(*sourceObj,*obj);
 		// A dying aircraft may also spawn pilots, combat drones or persistent weapon fields.
 		// Only its physical debris/hulk and dedicated crash helpers own crash visuals.
 		const Bool wreckTarget = !m_nameAreObjects || obj->isKindOf(KINDOF_HULK) || Drawable::isAircraftCrashTemplate(obj->getTemplate());

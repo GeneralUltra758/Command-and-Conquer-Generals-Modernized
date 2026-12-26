@@ -137,6 +137,7 @@
 #include "GameClient/Shell.h"
 #include "GameClient/GameText.h"
 #include "GameClient/ParticleSys.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameClient/Water.h"
 #include "GameClient/TerrainRoads.h"
 #include "GameClient/MetaEvent.h"
@@ -3859,6 +3860,10 @@ void GameEngine::update( void )
 			Real lastTickMS = tickBesideRenderMS;
 			for( ;; )
 			{
+				// A catch-up tick skips the client pass. Sample a sinking hull
+				// before the next tick moves or removes it.
+				if (logicTicksThisPass > 0)
+					WaterInteractions::advanceUndrawnTick();
 				// TheGameLogic->UPDATE(), on the logic thread; the first of an overlapped
 				// pass has run already, beside the render
 				if (logicTicksThisPass > 0 || !overlapped)

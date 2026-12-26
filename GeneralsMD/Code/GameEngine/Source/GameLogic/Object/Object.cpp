@@ -56,6 +56,7 @@
 #include "GameClient/Anim2D.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/Drawable.h"
+#include "GameClient/WaterInteractions.h"
 #include "GameClient/Eva.h"
 #include "GameClient/GameClient.h"
 #include "GameClient/InGameUI.h"
@@ -5414,6 +5415,7 @@ void Object::onDie( DamageInfo *damageInfo )
 	}
 	else
 	{
+		WaterInteractions::vesselDeath(*this);
 		for (BehaviorModule** d = m_behaviors; *d; ++d)
 		{
 			DieModuleInterface* die = (*d)->getDie();

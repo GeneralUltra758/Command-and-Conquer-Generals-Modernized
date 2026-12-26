@@ -90,9 +90,6 @@
 #include "Common/ThingTemplate.h"
 #include "Common/NameKeyGenerator.h"
 #include "GameLogic/Object.h"
-#include "GameLogic/Locomotor.h"
-#include "GameLogic/Module/AIUpdate.h"
-#include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameClient/Drawable.h"
@@ -1177,32 +1174,12 @@ void WaterRenderObjClass::takeMotionReadsForRender(void)
 		(TheScriptEngine->isTimeFrozenScript() || TheScriptEngine->isTimeFrozenDebug()));
 }
 
-static WaterFoamParticlePolicy::Vessel vesselRole(const Object *object)
-{
-	using WaterFoamParticlePolicy::Vessel;
-	const auto *ai=object->getAIUpdateInterface();
-	const auto surfaces=ai ? ai->getLocomotorSet().getValidSurfaces() : NO_SURFACES;
-	// A scripted ship may have no locomotor at all. Only consider replacing
-	// its declared rings, leaving the pose and draft entirely as authored.
-	if(surfaces==NO_SURFACES) return Vessel::SurfaceShip;
-	const auto *loco=ai->getCurLocomotor();
-	if(!loco || loco->getAppearance()!=LOCO_HOVER ||
-		(loco->getBehaviorZ()!=Z_SURFACE_RELATIVE_HEIGHT && loco->getBehaviorZ()!=Z_FIXED_SURFACE_RELATIVE_HEIGHT) ||
-		!(loco->getPreferredHeight()>0 && loco->getPreferredHeight()<=WaterHullContact::MaxHoverHeight)) return Vessel::Surface;
-	// A buildable landing craft can switch between two locomotors. Its
-	// current water locomotor alone would make it look like a water-only ship.
-	const auto *contain=object->getContain();
-	return WaterFoamParticlePolicy::HoverRole(surfaces==LOCOMOTORSURFACE_WATER,
-		surfaces==(LOCOMOTORSURFACE_GROUND|LOCOMOTORSURFACE_WATER),object->isKindOf(KINDOF_BOAT),
-		object->isKindOf(KINDOF_TRANSPORT),contain ? contain->getContainMax() : 0);
-}
-
 // Read the active model's declarations at the render sync point. Waiting for
 // a live particle would miss the first frame after a load or a state change.
 static const RenderObjClass *findDeclaredHull(const Object *object, Drawable *drawable,
 	WaterFoamParticlePolicy::Vessel &effect)
 {
-	const auto role=vesselRole(object);
+	const auto role=WaterInteractions::vesselRole(*object);
 	if(role==WaterFoamParticlePolicy::Vessel::Surface) return nullptr;
 	for(DrawModule **modules=drawable->getDrawModules();modules && *modules;++modules) {
 		auto *draw=static_cast<W3DModelDraw*>((*modules)->getObjectDrawInterface());
@@ -1392,9 +1369,10 @@ void WaterRenderObjClass::applyVesselBuoyancy()
 		const ModernWaterObject& object=entry.second;
 		const bool carrier=object.effect==WaterFoamParticlePolicy::Vessel::Carrier;
 		const bool capital=carrier || object.effect==WaterFoamParticlePolicy::Vessel::Battleship;
-		if(!object.floating && !capital) continue;
+		const auto *list=WaterInteractions::published().listFor(entry.first);
+		if(!list && !object.floating && !capital) continue;
 		const Real offshore=vesselOffshore(object);
-		if(offshore<=.001f && !object.declaredHull) continue;
+		if(!list && offshore<=.001f && !object.declaredHull) continue;
 		const Real depth=WaterTerrainDepth(TheTerrainRenderObject->getMap(),object.position.X,object.position.Y,object.level);
 		const Real damping=offshore*WaterSurfaceModel::TerrainDamping(depth,offshore);
 		for(DrawModule **modules=object.drawable->getDrawModules();modules && *modules;++modules) {
@@ -1409,6 +1387,16 @@ void WaterRenderObjClass::applyVesselBuoyancy()
 			// FloatUpdate's small instance rotations are Y then X. Keep heading,
 			// scale and translation. Leave scripted sinking and capsizing alone.
 			if(horizontal<.001f || z.Z<=0 || fabsf(x.Z)>.1f*horizontal || fabsf(y.Z)>.1f*z.Z) continue;
+			if(list) {
+				// Keep the module's actual descent. Only the timed fall
+				// without a seabed impact needs a render-only drop.
+				m_vesselTransforms.push_back({model,shown});
+				shown.Rotate_Y(list->pitch);
+				shown.Rotate_X(list->roll);
+				shown.Adjust_Z_Translation(-list->drop);
+				model->Set_Transform(shown);
+				continue;
+			}
 			AABoxClass local;
 			model->Get_Obj_Space_Bounding_Box(local);
 			// Measure the level keel before the crest test. A raised hull would
