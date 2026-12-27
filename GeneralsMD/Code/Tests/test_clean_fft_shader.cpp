@@ -48,6 +48,9 @@ TEST(clean_shader_stages_compile_with_split_cache_bindings) {
         CHECK(pixel.find("second ? world.xy-b.xy : delta")!=std::string::npos);
         CHECK(pixel.find("waterReaction(reaction,world.xy,offset,reach,profile")!=std::string::npos);
         CHECK(pixel.find("wreckReaction(reaction,delta,radius,b,c,wet,footprint)")!=std::string::npos);
+        CHECK((pixel.find("float fftWeight=FftParameters.x;")!=std::string::npos)==activeMain);
+        CHECK((pixel.find("if(meshFftWeight>0.0")!=std::string::npos)==activeMain);
+        if(activeMain) CHECK(pixel.find(",meshFftWeight);")!=std::string::npos);
         CHECK(pixel.find("surface=lerp(surface,reaction.film.rgb")!=std::string::npos);
         CHECK(pixel.find("waterBedReaction(scene,bottom.xy,baseLevel,baseLevel-bottom.z,terrainMask")!=std::string::npos);
         CHECK(pixel.find("foam=max(foam,reaction.foam)")!=std::string::npos);

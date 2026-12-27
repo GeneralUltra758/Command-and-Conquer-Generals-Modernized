@@ -5585,6 +5585,18 @@ void WaterRenderObjClass::renderMirror(CameraClass *cam, Real level)
 	DX8Wrapper::Set_Render_Target((IDirect3DSurface9 *)NULL);
 }
 
+#if ZH_MODERN_WATER
+static int waterPatchSplit(const Vector3 points[4])
+{
+	WaterProjectedMesh::Point polygon[4];
+	for (int i=0;i<4;++i) {
+		if (points[i].Z!=points[0].Z) return -1;
+		polygon[i]={points[i].X,points[i].Y};
+	}
+	return WaterProjectedMesh::ConcaveCorner(polygon);
+}
+#endif
+
 //-------------------------------------------------------------------------------------------------
 /** Renders (draws) the water.
 	*	Algorithm:
@@ -5721,6 +5733,9 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 						else { minimum.X=min(minimum.X,float(p.x));minimum.Y=min(minimum.Y,float(p.y));minimum.Z=min(minimum.Z,float(p.z));
 							maximum.X=max(maximum.X,float(p.x));maximum.Y=max(maximum.Y,float(p.y));maximum.Z=max(maximum.Z,float(p.z)); }
 					}
+					const Int pieces=waterPatchSplit(patchPoints)>=0 ? 2 : 1;
+					modernPatches+=pieces-1;
+					modernFlatPatches+=pieces-1;
 					Real patchDisplacement=WaterSurfaceModel::MaxDisplacement;
 #if ZH_VULKAN_WATER
 					const auto &rotorSurface=AircraftEffects_waterSurface();
@@ -5731,7 +5746,7 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 					minimum.X-=WaterFftGeometry::MaxHorizontalDisplacement;minimum.Y-=WaterFftGeometry::MaxHorizontalDisplacement;
 					maximum.X+=WaterFftGeometry::MaxHorizontalDisplacement;maximum.Y+=WaterFftGeometry::MaxHorizontalDisplacement;
 					if (WaterProjectedMesh::HasSingleLevel(levels) && fabsf(m_modernCamera.Z-levels[0])>patchDisplacement*2 &&
-						!rinfo.Camera.Cull_Box(AABoxClass((minimum+maximum)*0.5f,(maximum-minimum)*0.5f))) ++visibleFlatPatches;
+						!rinfo.Camera.Cull_Box(AABoxClass((minimum+maximum)*0.5f,(maximum-minimum)*0.5f))) visibleFlatPatches+=pieces;
 				}
 			}
 			for (Int point=0;point<trigger->getNumPoints();++point) {
@@ -6400,7 +6415,18 @@ void WaterRenderObjClass::renderWater(void)
 					// one surface at the authored elevation; duplicate layers could expose patch seams.
 					if (m_useModernWater && m_trapezoidWaterPixelShader) {
 						m_modernBowPatchOwner=pTrig->owner;m_modernBowPatchPart=unsigned(k);
-						drawTrapezoidWater(points); continue;
+						// Project both halves at a concave bend. A bilinear fallback here
+						// folds the mesh and leaves a still wedge beside the FFT surface.
+						const int i=waterPatchSplit(points);
+						if (i<0) drawTrapezoidWater(points);
+						else {
+							Vector3 a[]={points[i],points[(i+1)%4],points[(i+2)%4],points[i]};
+							Vector3 b[]={points[i],points[(i+2)%4],points[(i+3)%4],points[i]};
+							drawTrapezoidWater(a);
+							++m_modernBowPatchPart;
+							drawTrapezoidWater(b);
+						}
+						continue;
 					}
 #endif
 					if ( TheGlobalData->m_featherWater )
@@ -8348,7 +8374,14 @@ void WaterRenderObjClass::drawModernWaterPatch(const Vector3 points[4], Bool riv
 				// Keep the same edge interpolation for coverage and physical height;
 				// only the obstacle byte comes from the exact analytic receiver.
 				grid[n].diffuse = surfacePatch ? (analytic.diffuse&~0x0000ff00u)|(grid[n].diffuse&0x0000ff00u) : analytic.diffuse;
-				grid[n].nx = grid[n].ny = 0;
+				// Only displacement needs to vanish on the shared edge. Its light
+				// response still has the same depth and obstruction as either side.
+				grid[n].nx = 0;
+				grid[n].ny = 0;
+#if ZH_VULKAN_WATER
+				if (m_modernClean && modernWaterMediumApplies(points[0].Z, river))
+					grid[n].ny = analytic.ny;
+#endif
 				grid[n].nz = 1;
 			}
 			if (surfacePatch) for (size_t n = 0; n < drawMesh.vertices.size(); ++n) {

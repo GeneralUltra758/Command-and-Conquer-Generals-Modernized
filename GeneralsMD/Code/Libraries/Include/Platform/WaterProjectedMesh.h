@@ -15,6 +15,20 @@ inline bool HasSingleLevel(const float levels[4]) {
     for (int i=1;i<4;++i) if (levels[i]!=levels[0]) return false;
     return true;
 }
+// A polygon fan can pair two triangles at an inward bend. Splitting from
+// the reflex corner to its opposite preserves the outline in either winding.
+// Keep repeated triangle corners, collinear edges and crossed quads as-is.
+inline int ConcaveCorner(const Point p[4]) {
+    int positive=0,negative=0,sign=0;
+    for(int i=0;i<4;++i) {
+        const Point &a=p[(i+3)%4],&b=p[i],&c=p[(i+1)%4];
+        const double turn=(b.x-a.x)*(c.y-b.y)-(b.y-a.y)*(c.x-b.x);
+        if(!std::isfinite(turn) || std::abs(turn)<=1e-10) return -1;
+        if(turn>0) { positive=i; ++sign; }
+        else { negative=i; --sign; }
+    }
+    return sign==2 ? negative : sign==-2 ? positive : -1;
+}
 struct Projection {
     // (clip x, clip y, clip w) = matrix * (world x, world y, 1), at the water level.
     double matrix[9], inverse[9];

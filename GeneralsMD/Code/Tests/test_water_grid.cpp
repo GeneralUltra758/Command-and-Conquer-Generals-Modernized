@@ -811,6 +811,31 @@ double projectedMeshArea(const WaterProjectedMesh::Mesh &mesh,const WaterProject
 }
 }
 
+TEST(water_projected_concave_fan_covers_the_wet_side_of_the_bend_once)
+{
+	using namespace WaterProjectedMesh;
+	const Point bend[4]={{0,0},{80,0},{20,20},{0,80}};
+	const auto projection=testWaterProjection();
+	for(int step:{1,-1}) for(int offset=0;offset<4;++offset) {
+		Point p[4];
+		for(int j=0;j<4;++j) p[j]=bend[(4+offset+step*j)%4];
+		const int i=ConcaveCorner(p);
+		CHECK(i>=0 && i<4 && p[i].x==20 && p[i].y==20);
+		double area=0;
+		for(int j=1;j<=2;++j) {
+			const Point t[4]={p[i],p[(i+j)%4],p[(i+j+1)%4],p[i]};
+			Mesh mesh;
+			CHECK(ConcaveCorner(t)<0 && Build(t,projection,{40,32},mesh));
+			area+=projectedMeshArea(mesh,projection);
+		}
+		CHECK(std::abs(area-.16)<1.e-9);
+	}
+	const Point convex[4]={{0,0},{1,0},{1,1},{0,1}};
+	const Point crossed[4]={{0,0},{1,1},{1,0},{0,1}};
+	const Point straight[4]={{0,0},{1,0},{2,0},{0,1}};
+	CHECK(ConcaveCorner(convex)<0 && ConcaveCorner(crossed)<0 && ConcaveCorner(straight)<0);
+}
+
 TEST(water_projected_lattice_limits_close_views_without_increasing_the_patch_budget)
 {
 	using namespace WaterProjectedMesh;

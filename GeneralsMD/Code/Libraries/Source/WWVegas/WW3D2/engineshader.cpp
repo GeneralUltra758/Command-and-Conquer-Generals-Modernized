@@ -3058,6 +3058,15 @@ static bool specialize_clean_material(std::string &hlsl)
         hlsl.replace(first,last-first,replacement);return true;
     };
     const auto replace=[&](const char *from,const char *to) {WaterFftSampling::CleanReplace(hlsl,from,to);};
+    // The projected mesh tapers displacement at shared edges. Clean water
+    // has no analytic waves underneath that taper, so keep the full spectrum
+    // for lighting and foam while reconstructing the actual tapered height.
+    replace("float fftWeight=FftParameters.x*saturate(input.Specular.x);",
+        "float meshFftWeight=FftParameters.x*saturate(input.Specular.x);\n    float fftWeight=FftParameters.x;");
+    replace("lerp(oldHeight,fittedHeight,fftWeight)", "lerp(oldHeight,fittedHeight,meshFftWeight)");
+    replace("lerp(newHeight,cagePhysical.displacement.z,cageAmount),fftWeight)",
+        "lerp(newHeight,cagePhysical.displacement.z,cageAmount),meshFftWeight)");
+    replace("if(fftWeight>0.0 && TerrainParameters.w", "if(meshFftWeight>0.0 && TerrainParameters.w");
     if(!span("#if WATER_ONE_MEDIUM\n    // One wave model", "    // A/B experiment only: the cached D", ""))return false;
     if(!span("    bool analyticRemainder=", "    FftSurface spectral=",
         "    float2 shoreRippleSlope=0;\n    float4 oceanSwell=0;float3 oceanWave=0,wave=0;\n"))return false;
