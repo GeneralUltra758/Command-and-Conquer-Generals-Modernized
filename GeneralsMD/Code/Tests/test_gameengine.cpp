@@ -36,11 +36,11 @@
 #include "Common/LatchRestore.h"
 #include "Common/ArchiveFile.h"
 #include "Common/ArchiveFileSystem.h"
-#if !defined(_WIN32)
-#include "Common/InstallFiles.h"
 #include "Common/ModProfile.h"
 #include "Common/ModManager.h"
 #include "GameLogic/SkirmishScripts.h"
+#if !defined(_WIN32)
+#include "Common/InstallFiles.h"
 #include "PosixDevice/Common/PosixLocalFileSystem.h"
 #include "posixpath.h"
 #endif
