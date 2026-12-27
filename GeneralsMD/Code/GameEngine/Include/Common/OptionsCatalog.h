@@ -303,6 +303,8 @@ extern Int maxGraphicsQualityStep( Bool classic );
 
 /** The row for this control, or NULL. */
 extern const GraphicsQualityRow *findGraphicsQualityRow( const char *control );
+/// Later additions inherit the selected preset until the first explicit choice.
+extern const GraphicsQualityRow *inheritedQualityRow( const OptionDef &def );
 
 /** Sampling values for an explicit quality selection. Manual settings are stored independently. */
 struct GraphicsPresetSampling

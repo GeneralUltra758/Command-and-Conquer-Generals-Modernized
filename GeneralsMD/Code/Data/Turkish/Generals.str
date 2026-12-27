@@ -19603,6 +19603,18 @@ TOOLTIP:WaterReflectionEnabled
 "Sahneyi modern suya yansıtır. Kapatmak performansı artırırken gökyüzü rengini ve güneş parıltılarını korur. Yansıma modu hatırlanır. Kabul Et'e basınca uygulanır."
 END
 
+GUI:FloodPhysics
+"Sel Fiziği"
+END
+
+TOOLTIP:FloodPhysics
+"Baraj yıkıldığında sel, ağaçları ve yok edilen birimlerin kalıntılarını sürükler. Yalnızca görsel bir etkidir. Modern su gerektirir."
+END
+
+OPTIONTIP:FloodPhysics
+"Sel, ağaçları ve yok edilen birimleri sürükler. Yalnızca görsel bir etkidir."
+END
+
 GUI:WaterShoreWaveTurning
 "Kıyıya yönelt"
 END

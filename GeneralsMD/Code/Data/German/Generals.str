@@ -15841,6 +15841,18 @@ TOOLTIP:WaterReflectionEnabled
 "Spiegelt die Szene im modernen Wasser. Ausschalten verbessert die Leistung, Himmel und Sonnenreflexe bleiben erhalten. Der Reflexionsmodus bleibt gespeichert. Wird nach Klick auf Annehmen angewendet."
 END
 
+GUI:FloodPhysics
+"Flutphysik"
+END
+
+TOOLTIP:FloodPhysics
+"Bei einem Dammbruch reißt die Flut Bäume und Überreste zerstörter Einheiten mit. Rein optischer Effekt. Erfordert modernes Wasser."
+END
+
+OPTIONTIP:FloodPhysics
+"Fluten reißen Bäume und zerstörte Einheiten mit. Rein optischer Effekt."
+END
+
 GUI:WaterShoreWaveTurning
 "Wellen zum Ufer"
 END

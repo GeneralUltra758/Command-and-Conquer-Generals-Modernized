@@ -24892,7 +24892,7 @@ TEST(classic_graphics_disables_modern_effects_but_keeps_shared_controls)
         "VolumetricSmokeShadows", "Smoke", "ParticleBounce", "SmokeFireLighting", "DebrisTrails",
         "MapLight", "TeamGlow", "Firelight", "GroundMarks", "Weather", "GroundFoliage", "TerrainRelief",
         "EnhancedGrass", "InteractiveVegetation", "EnhancedTrees", "LeafLightingMotion", "FullDetailAtDistance", "WaterStyle",
-        "WaterFoam", "WaterSplashes", "WaterShadingResolution", "WaterReflectionEnabled",
+        "WaterFoam", "WaterSplashes", "FloodPhysics", "WaterShadingResolution", "WaterReflectionEnabled",
         "WaterReflection", "WaterReflectionDetail", "WaterRefractionQuality", "UnderwaterClarity",
         "WaterShoreWaveTurning", "WaterWaveFiltering", "WaterFftResolution", "StructureCollapse",
         "Atmosphere", "HemiAmbient", "AmbientOcclusion", "Ragdoll",
@@ -26568,6 +26568,49 @@ TEST(aircraft_altitude_lines_are_a_check_box_that_starts_on)
 
 	TheWritableGlobalData = saved;
 	delete scratch;
+}
+
+TEST(flood_physics_follows_high_and_ultra_and_preserves_a_manual_override)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	UserPreferences pref;
+	const auto *def = findOptionDef("FloodPhysics");
+	CHECK(def && isModernWaterOption(*def) && classicGraphicsValue(*def) == 0);
+	CHECK_STR(def->widgetName,"OptionsMenu.wnd:CheckFloodPhysics");
+	const auto *row = findGraphicsQualityRow("CheckFloodPhysics");
+	CHECK(row && inheritedQualityRow(*def) == row);
+	pref["ClassicGraphics"] = "no";
+	pref["InteractiveVegetation"] = "no";
+	for (const char *name : {"Low","Medium","High","Ultra"}) {
+		const int level = GameLODManager::getStaticGameLODIndex(name);
+		const bool on = level==STATIC_GAME_LOD_HIGH || level==STATIC_GAME_LOD_ULTRA;
+		CHECK_EQ(row->values[TheGraphicsQualityAnchors[level]], on ? 1 : 0);
+		pref["StaticGameLOD"] = name;
+		loadOptionsFromPreferences(pref);
+		CHECK_EQ(TheGlobalData->m_floodPhysics, on);
+		CHECK(!TheGlobalData->m_interactiveVegetation);
+	}
+	CHECK(pref.find("FloodPhysics") == pref.end());
+	pref["FloodPhysics"] = "no";
+	loadOptionsFromPreferences(pref);
+	CHECK(!TheGlobalData->m_floodPhysics);
+	upgradeGraphicsPreset(pref);
+	CHECK(!TheGlobalData->m_floodPhysics);
+	CHECK_STR(pref["FloodPhysics"].str(),"no");
+	pref["StaticGameLOD"] = "Medium";
+	pref["FloodPhysics"] = "yes";
+	loadOptionsFromPreferences(pref);
+	CHECK(TheGlobalData->m_floodPhysics);
+	pref.erase(AsciiString("FloodPhysics"));
+	pref["StaticGameLOD"] = "Custom";
+	for (int step=0;step<GRAPHICS_QUALITY_STEPS;++step) {
+		pref.setInt("GraphicsQuality",step);
+		loadOptionsFromPreferences(pref);
+		CHECK_EQ(TheGlobalData->m_floodPhysics, step>=TheGraphicsQualityAnchors[STATIC_GAME_LOD_HIGH]);
+	}
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
 }
 
 TEST(older_modern_profiles_inherit_interactive_vegetation_until_the_player_chooses)

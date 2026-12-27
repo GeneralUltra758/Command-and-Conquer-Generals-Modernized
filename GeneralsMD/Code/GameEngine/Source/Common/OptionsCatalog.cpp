@@ -154,6 +154,7 @@ static void set_m_useHardwareRayTracing(Int value) {
 OPTION_INT_ACCESSORS( m_waterReflection )
 #endif
 OPTION_BOOL_ACCESSORS( m_waterReflectionEnabled )
+OPTION_BOOL_ACCESSORS( m_floodPhysics )
 OPTION_BOOL_ACCESSORS( m_waterShoreWaveTurning )
 OPTION_BOOL_ACCESSORS( m_waterWaveFiltering )
 OPTION_INT_ACCESSORS( m_waterFftResolution )
@@ -655,6 +656,10 @@ const OptionDef TheOptionCatalog[] =
 	{ "WaterReflectionEnabled", OPT_WND( "CheckWaterReflectionEnabled" ), "GUI:WaterReflectionEnabled",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_waterReflectionEnabled, set_m_waterReflectionEnabled },
+
+	{ "FloodPhysics", OPT_WND( "CheckFloodPhysics" ), "GUI:FloodPhysics",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_m_floodPhysics, set_m_floodPhysics },
 
 	// Modern water publishes the profile at a frame boundary and rebuilds profile-dependent caches.
 	{ "WaterShoreWaveTurning", OPT_WND( "CheckWaterShoreWaveTurning" ), "GUI:WaterShoreWaveTurning",
@@ -1199,6 +1204,7 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	{ "CheckUnderwaterClarity",       0.0f, {  0,  0,  0,  0,  0,  0,  0,  1,  1,  1,  1 } },
 	{ "CheckWaterReflectionEnabled",		0.0f, {    0,    0,    0,    0,    0,    0,    1,    1,    1,    1,    1 } },
 	{ "ComboBoxWaterRefractionQuality",	0.0f, {    1,    1,    1,    1,    1,    1,    0,    0,    0,    0,    0 } },
+	{ "CheckFloodPhysics",				0.0f, {    0,    0,    0,    0,    0,    0,    0,    1,    1,    1,    1 } },
 	// RTX 4060, 1920x1080, USA2/SWANGLE: baseline 11.85/6.09 ms; nomips alone
 	// 11.10/5.63 ms (-6/-8%); noshore alone 9.34/5.12 ms (-21/-16%).
 	{ "CheckWaterShoreWaveTurning",		0.0f, {    0,    0,    0,    0,    0,    1,    1,    1,    1,    1,    1 } },
@@ -1264,6 +1270,7 @@ Bool isModernWaterOption( const OptionDef& def )
 {
 	return strcmp( def.iniKey, "WaterReflection" ) == 0
 		|| strcmp( def.iniKey, "WaterReflectionEnabled" ) == 0
+		|| strcmp( def.iniKey, "FloodPhysics" ) == 0
 		|| strcmp( def.iniKey, "WaterShoreWaveTurning" ) == 0
 		|| strcmp( def.iniKey, "WaterWaveFiltering" ) == 0
 		|| strcmp( def.iniKey, "WaterFftResolution" ) == 0
@@ -1475,6 +1482,7 @@ Bool upgradeGraphicsPreset( UserPreferences &pref )
 		const Int index = graphicsQualityOptionIndex(row);
 		if( index < 0 ) continue; // GameLODManager applies the named level's own fields.
 		const OptionDef &def = TheOptionCatalog[index];
+		if( strcmp(def.iniKey,"FloodPhysics") == 0 && pref.find(def.iniKey) != pref.end() ) continue;
 		const Int value = def.kind == OPTION_ENUM ? optionValueForEntry(def, entry) : entry;
 		def.set(value);
 		pref[def.iniKey] = formatOptionValue(def, value);
@@ -1507,6 +1515,13 @@ static const GraphicsQualityRow *graphicsQualityRowForOption( const OptionDef &d
 {
 	const char *name = def.widgetName ? strrchr( def.widgetName, ':' ) : NULL;
 	return name ? findGraphicsQualityRow( name + 1 ) : NULL;
+}
+
+const GraphicsQualityRow *inheritedQualityRow( const OptionDef &def )
+{
+	if( strcmp(def.iniKey, "InteractiveVegetation") && strcmp(def.iniKey, "FloodPhysics") )
+		return NULL;
+	return graphicsQualityRowForOption(def);
 }
 
 Bool graphicsOptionLockedInMatch( const OptionDef &def )
@@ -1607,9 +1622,9 @@ void loadOptionsFromPreferences( UserPreferences& pref )
 
 		def.set( parseOptionValue( def, it->second ) );
 	}
-	// Profiles saved before Interactive Vegetation have no key. Use the same
-	// column as the menu, including a Custom slider position. A saved choice always wins.
-	if( !TheGlobalData->m_classicGraphics && pref.find("InteractiveVegetation") == pref.end() )
+	// Older profiles may lack individual effects. Use the same column as the
+	// menu, including Custom. Keep explicit choices independent of one another.
+	if( !TheGlobalData->m_classicGraphics )
 	{
 		const auto lod = pref.find("StaticGameLOD");
 		const Int level = lod == pref.end() ? STATIC_GAME_LOD_CUSTOM : GameLODManager::getStaticGameLODIndex(lod->second);
@@ -1619,7 +1634,14 @@ void loadOptionsFromPreferences( UserPreferences& pref )
 		else if( level == STATIC_GAME_LOD_CUSTOM && pref.find("GraphicsQuality") != pref.end() )
 			step = TheGlobalData->m_graphicsQuality;
 		if( step >= 0 && step < GRAPHICS_QUALITY_STEPS )
-			set_m_interactiveVegetation( findGraphicsQualityRow("CheckInteractiveVegetation")->values[step] );
+		{
+			for( Int i = 0; i < TheOptionCatalogCount; ++i )
+			{
+				const auto &def = TheOptionCatalog[i];
+				if( const auto *row = inheritedQualityRow(def); row && pref.find(def.iniKey) == pref.end() )
+					def.set(row->values[step]);
+			}
+		}
 	}
 
 	// Older profiles could enable either effect independently. Preserve either opt-in,

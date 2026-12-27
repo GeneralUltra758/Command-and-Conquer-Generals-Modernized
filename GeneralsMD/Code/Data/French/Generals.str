@@ -19133,6 +19133,18 @@ TOOLTIP:WaterReflectionEnabled
 "Reflète la scène dans l’eau moderne. Désactivez cette option pour améliorer les performances tout en conservant la couleur du ciel et les éclats du soleil. Le mode de réflexion reste mémorisé. Appliqué quand vous cliquez sur Accepter."
 END
 
+GUI:FloodPhysics
+"Effets de crue"
+END
+
+TOOLTIP:FloodPhysics
+"Lors de la rupture d’un barrage, le courant emporte les arbres et les restes des unités détruites. Effet visuel uniquement. Nécessite l’eau moderne."
+END
+
+OPTIONTIP:FloodPhysics
+"Le courant emporte les arbres et les unités détruites. Effet visuel uniquement."
+END
+
 GUI:WaterShoreWaveTurning
 "Vers le rivage"
 END

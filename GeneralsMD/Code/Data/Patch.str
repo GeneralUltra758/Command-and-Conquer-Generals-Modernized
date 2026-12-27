@@ -2158,6 +2158,18 @@ TOOLTIP:WaterReflectionEnabled
 "Reflects the scene in Modern water. Turn off to improve performance while keeping sky colour and sun highlights. Your reflection mode is remembered. Applied when you Accept."
 END
 
+GUI:FloodPhysics
+"Flood Physics"
+END
+
+TOOLTIP:FloodPhysics
+"Dam floods sweep away trees and the remains of fallen units. Requires Modern water. This visual effect leaves gameplay unchanged."
+END
+
+OPTIONTIP:FloodPhysics
+"Dam floods carry trees and fallen units downstream. Visual only."
+END
+
 GUI:WaterShoreWaveTurning
 "Shore Turning"
 END

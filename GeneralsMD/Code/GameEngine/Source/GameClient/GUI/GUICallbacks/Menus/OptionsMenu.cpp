@@ -1477,14 +1477,14 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 		if( detailLocked && graphicsOptionLockedInMatch(def) ) continue;
 		// Pin the first accepted choice, including a pending Modern choice.
 		// Otherwise selecting High then unchecking can re-enable it on restart.
-		const Bool firstVegetation = strcmp(def.iniKey, "InteractiveVegetation") == 0 && out.find(def.iniKey) == out.end();
+		const Bool firstChoice = inheritedQualityRow(def) && out.find(def.iniKey) == out.end();
 		// Disabled controls show Classic values. Save any edits made before the switch
 		// without activating them or replacing an untouched Modern preference.
 		if( classic && classicGraphicsValue(def) >= 0 )
 		{
 			if( optionsControlLocked(findOptionWidget(def)) ) continue;
 			const Int pending = pendingModernValues.empty() ? -1 : pendingModernValues[i];
-			if( pending >= 0 && (firstVegetation || pending != savedModernOptionValue(out, def, wasClassic)) )
+			if( pending >= 0 && (firstChoice || pending != savedModernOptionValue(out, def, wasClassic)) )
 				out[ AsciiString(def.iniKey) ] = formatOptionValue(def, pending);
 			else if( defaultsPressed && !detailLocked && pending < 0 )
 				out[ AsciiString(def.iniKey) ] = formatOptionValue(def, optionDefaultValue(def));
@@ -1549,7 +1549,7 @@ static Bool readCatalogWidgets( OptionPreferences &out )
 		// These valid, supported controls may still have legacy keys on disk even when
 		// their selected values have not changed.
 		saveAcceptedWaterPreference( out, def, value );
-		if( firstVegetation )
+		if( firstChoice )
 			out[def.iniKey] = formatOptionValue( def, value );
 		if( strcmp( def.iniKey, "HeatHaze" ) == 0 && out.erase( AsciiString( "HeatEffects" ) ) )
 			out[ AsciiString( def.iniKey ) ] = formatOptionValue( def, value );
@@ -3007,8 +3007,8 @@ static void showClassicGraphicsChoice( void )
 			Int value = pendingModernValues.empty() ? -1 : pendingModernValues[i];
 			if( value < 0 && !defaultsPressed ) value = savedOptionValue( *pref, def, -1 );
 			if( value >= 0 ) restored = TRUE;
-			else if( strcmp(def.iniKey, "InteractiveVegetation") == 0 )
-				value = findGraphicsQualityRow("CheckInteractiveVegetation")->values[GadgetSliderGetPosition(graphicsQualitySlider())];
+			else if( const auto *row = inheritedQualityRow(def) )
+				value = row->values[GadgetSliderGetPosition(graphicsQualitySlider())];
 			else value = isModernWaterOption(def) && !defaultsPressed ? def.get() : optionDefaultValue(def);
 			if( rayTracedShadowsHidden(def) ) value = min( value, (Int)SHADOW_QUALITY_HIGH );
 			setGraphicsQualityControl( control, value );

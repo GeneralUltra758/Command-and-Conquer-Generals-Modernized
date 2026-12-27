@@ -265,6 +265,7 @@ NEW_CONTROLS = [
     (CHECK,  "CheckInternalHdr",       "GUI:InternalHdr"),
     (CHECK,  "CheckWeather",           "GUI:Weather"),
     (CHECK,  "CheckWaterSplashes",     "GUI:WaterSplashes"),
+    (CHECK,  "CheckFloodPhysics",      "GUI:FloodPhysics"),
     (CHECK,  "CheckAtmosphere",        "GUI:Atmosphere"),
     (CHECK,  "CheckStructureCollapse", "GUI:StructureCollapse"),
     (CHECK,  "CheckSmoothMotion",      "GUI:SmoothMotion"),
@@ -477,7 +478,8 @@ GROUP_LAYOUT = [
             setting("LabelWaterStyle", "ComboBoxWaterStyle"),
             ("check", "CheckSmoothWater"),
             ("check", "CheckWaterFoam"),
-            ("check", "CheckWaterSplashes")]),
+            ("check", "CheckWaterSplashes"),
+            ("check", "CheckFloodPhysics")]),
         ("GUI:OptionsGroupWaves", [
             ("check", "CheckWaterShoreWaveTurning"),
             ("check", "CheckWaterWaveFiltering"),
@@ -1179,7 +1181,8 @@ def graphics_text_problems():
     data = Path(STRINGS).parent
     entries = re.compile(r'^([\w:]+)[ \t]*\n[ \t]*"(.*)"', re.MULTILINE)
     obsolete = re.compile(r'Direct\s*3D|DirectX|\b(?:D3D|DX)\s*(?:9|11)\b|SDL GPU', re.I)
-    required = ("GUI:RenderScale", "GUI:RenderScaleNote0", "TOOLTIP:RenderScale",
+    required = ("GUI:FloodPhysics", "TOOLTIP:FloodPhysics", "OPTIONTIP:FloodPhysics",
+                "GUI:RenderScale", "GUI:RenderScaleNote0", "TOOLTIP:RenderScale",
                 "TOOLTIP:Bloom", "TOOLTIP:ShadowQuality", "TOOLTIP:SunShafts",
                 "TOOLTIP:GroundFoliage", "TOOLTIP:EnhancedGrass", "TOOLTIP:InteractiveVegetation", "TOOLTIP:EnhancedTrees", "TOOLTIP:LeafLightingMotion", "TOOLTIP:UseHardwareRayTracing",
                 "ERROR:VulkanFailurePrompt", "ERROR:VulkanFailureMessage")
@@ -1368,7 +1371,7 @@ def selfcheck():
         ("PageGraphics", 2, ("CheckHeatHaze", "CheckHemiAmbient", "CheckAmbientOcclusion", "CheckInternalHdr", "CheckFirelight")),
         ("PageEffects", 1, ("CheckTerrainRelief", "CheckGroundFoliage", "CheckEnhancedGrass", "CheckInteractiveVegetation", "CheckEnhancedTrees", "CheckLeafLightingMotion", "CheckStructureCollapse", "CheckRagdoll")),
         ("PageEffects", 2, ("ComboBoxSmoke", "LabelCloudStyle", "ComboBoxCloudStyle", "CheckAircraftSurfaceEffects")),
-        ("PageWater", 0, ("LabelWaterStyle", "ComboBoxWaterStyle", "CheckSmoothWater", "CheckWaterFoam", "CheckWaterSplashes")),
+        ("PageWater", 0, ("LabelWaterStyle", "ComboBoxWaterStyle", "CheckSmoothWater", "CheckWaterFoam", "CheckWaterSplashes", "CheckFloodPhysics")),
         ("PageWater", 1, ("CheckWaterShoreWaveTurning", "CheckWaterWaveFiltering",
                           "LabelWaterFftResolution", "ComboBoxWaterFftResolution",
                           "LabelWaterShadingResolution", "ComboBoxWaterShadingResolution")),
