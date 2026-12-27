@@ -467,6 +467,8 @@ void GameState::init( void )
 		addSnapshotBlock( "CHUNK_WaterInteractions", WaterInteractions::snapshot(), SNAPSHOT_SAVELOAD );
 		if (auto *motion = TheTerrainVisual->vegetationSnapshot())
 			addSnapshotBlock( "CHUNK_VegetationMotion", motion, SNAPSHOT_SAVELOAD );
+		if (auto *flood = TheTerrainVisual->floodSnapshot())
+			addSnapshotBlock( "CHUNK_FloodPhysics", flood, SNAPSHOT_SAVELOAD );
 	}
 	addSnapshotBlock( "CHUNK_GhostObject",						TheGhostObjectManager,		SNAPSHOT_SAVELOAD );
 
@@ -1857,6 +1859,8 @@ void GameState::xferSaveData( Xfer *xfer, SnapshotType which )
 			if (blockInfo->snapshot==WaterInteractions::snapshot() && WaterInteractions::empty()) continue;
 			if (auto *motion = TheTerrainVisual ? TheTerrainVisual->vegetationSnapshot() : nullptr;
 					motion && blockInfo->snapshot==motion && motion->empty()) continue;
+			if (auto *flood = TheTerrainVisual ? TheTerrainVisual->floodSnapshot() : nullptr;
+					flood && blockInfo->snapshot==flood && flood->empty()) continue;
 
 			// get block name
 			blockName = blockInfo->blockName;

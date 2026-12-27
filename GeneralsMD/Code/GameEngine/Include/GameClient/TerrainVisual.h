@@ -243,14 +243,15 @@ public:
 		void loadPostProcess() override {}
 	} weaponScars, areaScars{true};
 
-	// The renderer owns the short-lived impressions and tree poses. Keep
-	// them separate from both the simulation and the original tree format.
-	struct VegetationSnapshot : Snapshot {
+	// Keep optional renderer state out of the simulation and the original
+	// terrain format. Older builds can skip each independent block.
+	struct VisualSnapshot : Snapshot {
 		virtual bool empty() const = 0;
 		void crc(Xfer *) override {}
 		void loadPostProcess() override {}
 	};
-	virtual VegetationSnapshot *vegetationSnapshot() { return nullptr; }
+	virtual VisualSnapshot *vegetationSnapshot() { return nullptr; }
+	virtual VisualSnapshot *floodSnapshot() { return nullptr; }
 
 	TerrainVisual();
 	virtual ~TerrainVisual();
