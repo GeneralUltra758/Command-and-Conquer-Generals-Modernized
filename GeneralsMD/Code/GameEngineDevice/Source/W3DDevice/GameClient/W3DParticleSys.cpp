@@ -979,6 +979,54 @@ static bool projectileFlare(ParticleSystem *sys)
 		sys->getParticleTypeName().startsWithNoCase("EXLnzFlar");
 }
 
+struct DamMist {
+	Real size=1,opacity=1,lift=0;
+	Coord3D offset{};
+};
+
+static bool waveSideSpray(ParticleSystem *sys)
+{
+	const auto &flow=WaterInteractions::published().flow;
+	if(flow.strength<=0 || flow.outlet) return false;
+	const auto &name=sys->getTemplate()->getName();
+	return (name=="WaveSplashLeft01" || name=="WaveSplashRight01") &&
+		WaterFoamParticlePolicy::SameResource(sys->getParticleTypeName().str(),"EXWater04.tga");
+}
+
+static DamMist damMist(ParticleSystem *sys)
+{
+	const auto &flow = WaterInteractions::published().flow;
+	if (flow.strength <= 0 || flow.outlet) return {};
+	const auto &name=sys->getTemplate()->getName();
+	const bool attached=sys->getAttachedDrawable()!=INVALID_DRAWABLE_ID || sys->getAttachedObject()!=INVALID_ID;
+	// WaveGuide overlaps dozens of large cards. Leave some spray above
+	// the new rolling front, keeping direct hit and bridge splashes intact.
+	if (attached && (name=="WaveSpray01" || name=="WaveSpray02" || name=="WaveSpray03") &&
+		WaterFoamParticlePolicy::SameResource(sys->getParticleTypeName().str(),"EXWater04.tga"))
+		return {.66f,.28f,0};
+	if (waveSideSpray(sys)) return {.72f,.43f,0};
+	if (!attached || (name!="WaterSpray" && name!="DamMist")) return {};
+	Coord3D emitter;
+	sys->getWorldEmissionPosition({0,0,0}, &emitter);
+	const WaterInteractions::Point p{emitter.x,emitter.y,emitter.z};
+	if (!flow.spraySource(p)) return {};
+	if (name=="DamMist" && WaterFoamParticlePolicy::SameResource(sys->getParticleTypeName().str(),"EXCloud02.tga")) {
+		// The long-lived cloud belongs at the impact. Translate its draw
+		// position only, preserving the original plume and particle budget.
+		const float span=flow.halfWidth;
+		const float landing=span*(.74f+.035f*std::sin(flow.age*1.65f));
+		const float side=span*.11f*std::sin(flow.age*1.09f);
+		const float fade=std::clamp((flow.age-.48f)*2.0f,0.f,1.f);
+		return {.78f,.21f*fade,0,{flow.at.x+flow.dx*landing-flow.dy*side-emitter.x,
+			flow.at.y+flow.dy*landing+flow.dx*side-emitter.y,flow.pool+span*.045f-emitter.z}};
+	}
+	if (name!="WaterSpray" || !WaterFoamParticlePolicy::SameResource(sys->getParticleTypeName().str(),"EXWater01.tga"))
+		return {};
+	// Some maps put the two outer spray bones just above the waterline.
+	// Keep these as mist too, even though they need no vertical adjustment.
+	return {.71f,.15f,flow.sprayLift(p)};
+}
+
 static bool flarePosition(ParticleSystem *sys, Coord3D &position)
 {
 	ProjectileTrail::Nozzle nozzle;
@@ -1018,6 +1066,7 @@ static void fillBillboards( Int index, void *context )
 	const ParticleSystemInfo::ParticleShaderType shaderType = fill.system->getShaderType();
 	const UnsignedInt flipbookLog2 = fill.system->getTemplate()->getFlipbookGridLog2();
 	const RGBColor tint = smokeTintFor( fill.system );
+	const DamMist mist=damMist(fill.system);
 
 	for (Particle *p = fill.system->getFirstParticle(); p; p = p->m_systemNext)
 	{
@@ -1025,7 +1074,24 @@ static void fillBillboards( Int index, void *context )
 			? &fill.waterClips[sampleIndex] : NULL;
 		++sampleIndex;
 		const Coord3D *pos = fill.nozzleFlare ? &fill.nozzle : p->getPosition();
-		const Real psize = p->getSize();
+		Coord3D spray;
+		if (mist.offset.x || mist.offset.y || mist.offset.z)
+		{
+			spray = *pos;
+			spray.x += mist.offset.x;
+			spray.y += mist.offset.y;
+			spray.z += mist.offset.z;
+			pos = &spray;
+		}
+		else if (mist.lift > 0 && p->m_lifetime)
+		{
+			const Real age = 1.0f - Real(p->getLifetimeLeft()) / Real(p->m_lifetime);
+			const Real t = std::clamp(1.0f - age * 1.6f, 0.0f, 1.0f);
+			spray = *pos;
+			spray.z += mist.lift * t*t*(3.0f - 2.0f*t);
+			pos = &spray;
+		}
+		const Real psize = p->getSize()*mist.size;
 
 		//Cull particle to edges of screen and terrain.
 		if (WWMath::Fabs(pos->x - job->centerX) > (job->extentX + psize))
@@ -1051,7 +1117,7 @@ static void fillBillboards( Int index, void *context )
 				blue = color->blue;
 			}
 		}
-		Real alpha = p->getAlpha();
+		Real alpha = p->getAlpha()*mist.opacity;
 		if (fill.fade < 1.0f)
 			stealthFadeParticle( shaderType, fill.fade, red, green, blue, alpha );
 		red *= tint.red;
@@ -3092,13 +3158,27 @@ void W3DParticleSystemManager::takeReadsForRender( void )
 				const auto name=sys->getTemplate()->getName();
 				const Bool steam = FireSmokePolicy::sameName(name.str(), FireSmokePolicy::SteamTemplate);
 				const bool groundFire = WaterInteractions::enabled() && FireSmokePolicy::dryBeamArt(name.str());
-				if (!fire && !steam && !groundFire)
+				const bool outlet = sys->m_isGroundAligned && name=="DamWavesOutward" &&
+					WaterFoamParticlePolicy::SameResource(sys->getParticleTypeName().str(),"EXWave01.tga");
+				const bool waveSpray=waveSideSpray(sys);
+				if (!fire && !steam && !groundFire && !outlet && !waveSpray)
 					continue;
 				const Coord3D local = {0.0f, 0.0f, 0.0f};
 				Coord3D emitter;
 				sys->getWorldEmissionPosition(local, &emitter);
 				Real waterZ = 0.0f;
 				const Bool hasWater = TheTerrainLogic->isUnderwater(emitter.x, emitter.y, &waterZ);
+				if(waveSpray) {
+					// The guide tests against its eventual water level, even
+					// outside the grid. Suppress floating clouds on dry land.
+					const Real depth=hasWater ? waterZ-TheTerrainLogic->getGroundHeight(emitter.x,emitter.y) : 0.f;
+					m_fireWaterFades.emplace(sys->getSystemID(),std::clamp(depth/7.f,0.f,1.f));
+					continue;
+				}
+				if (outlet && hasWater && WaterInteractions::damOutlet(*sys,emitter,waterZ)) {
+					m_fireWaterFades.emplace(sys->getSystemID(),0.f);
+					continue;
+				}
 				// Retail beam magma and flames have a one-unit lift and no
 				// FireLook tag. Preserve the beam, flash, sounds and damage.
 				if (groundFire && hasWater && emitter.z<=waterZ+1.1f) {
@@ -4374,9 +4454,9 @@ void W3DParticleSystemManager::drainGpuDeaths( UnsignedInt now )
 Bool W3DParticleSystemManager::spawnGpuParticle( ParticleSystem *system, const ParticleInfo *info )
 {
 	// Classic can come on mid-match, after the system was made eligible; its spawns go to the CPU
-	// A nozzle flare needs this picture's model transform. The overflow ring
-	// evaluates free particles from their birth position and has no model.
-	if (m_gpuRefused || TheGlobalData->m_classicGraphics || projectileFlare(system))
+	// Nozzle flares follow the model and dam spray follows the lake level.
+	// The overflow ring evaluates free particles from their birth position.
+	if (m_gpuRefused || TheGlobalData->m_classicGraphics || projectileFlare(system) || damMist(system).opacity<1.f)
 		return FALSE;
 	const UnsignedInt slot = gpuSlotFor( system );
 	if (slot == GPU_NO_SLOT)

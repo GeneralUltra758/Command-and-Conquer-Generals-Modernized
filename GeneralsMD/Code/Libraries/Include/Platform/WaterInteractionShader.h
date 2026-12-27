@@ -15,6 +15,119 @@ struct SurfaceReaction {
     float4 stain;
     float4 film;
 };
+// The sheet is a separate, depth-tested water draw. Y follows the time
+// of fall along the curved mesh, so the streaks lengthen as they drop.
+float4 damSheet(float2 uv,float fold,float age,float strength,float3 sun)
+{
+    float fall=uv.y-age*1.17;
+    float lane=uv.x+0.031*fold;
+    float roll=oceanNoise(float2(lane*4.4,fall*2.9)+float2(0.0,age*0.42));
+    lane+=0.083*(roll-0.5);
+    float streams=oceanNoise(float2(lane*14.5,fall*4.1));
+    float threads=oceanNoise(float2(lane*43.0+1.9*streams,fall*8.6));
+    float spray=oceanNoise(float2(lane*31.0,fall*28.0)+float2(roll,streams)*3.1);
+    float sides=1.0-smoothstep(0.67,0.97,abs(uv.x)+0.25*(streams-0.38)+0.17*(spray-0.5));
+    float aeration=smoothstep(0.29,1.02,0.36*streams+0.21*threads+0.18*roll+
+        0.25*spray+0.235*uv.y-0.085*fold);
+    float3 water=lerp(float3(0.05,0.185,0.205),float3(0.42,0.63,0.67),0.66*roll+0.34*streams);
+    float3 body=lerp(water,float3(0.89,0.96,0.96),aeration);
+    body*=0.30+0.70*saturate(sun+float3(0.03,0.095,0.16));
+    float opacity=sides*smoothstep(0.0,0.11,uv.y)*(1.0-smoothstep(0.76,1.0,uv.y+0.14*(spray-0.5)));
+    return float4(body,opacity*strength*(0.6+0.38*aeration));
+}
+// b.xy points through the breach, towards the lower water. The reservoir
+// converges on that opening. On the other side the grid itself decides
+// when each part of the valley floods, even around a bend or after a load.
+void damReaction(inout SurfaceReaction r,float2 delta,float reach,float4 b,float4 c,
+                 float level,float depth,float footprint,float2 route,float2 tangent,float history,float steepness)
+{
+    float wet=smoothstep(0.10,1.8,depth);
+    float distance2=dot(delta,delta);
+    [branch] if(wet<=0.0 || distance2>=reach*reach) return;
+    float2 side=float2(-b.y,b.x);
+    float2 p=float2(dot(delta,b.xy),dot(delta,side));
+    float span=c.y, age=b.w;
+    bool outlet=c.z< -0.5, flood=c.z>0.5;
+    bool mapped=flood && history>=0.0;
+    if(mapped) {
+        p=route;
+        if(dot(tangent,tangent)>0.01) b.xy=normalize(tangent);
+        side=float2(-b.y,b.x);
+    }
+    float rise=level-c.w;
+    float fromWall=abs(p.x)/span;
+    float opening=1.0+fromWall*(outlet ? 0.18 : flood ? 0.53 : 0.41);
+    float across=p.y/opening;
+    float envelope=1.0-smoothstep(0.48,1.36,abs(across)/span);
+    float head=flood ? smoothstep(0.18,1.8,rise) : 1.0-smoothstep(0.1,0.5,p.x/span);
+    // The verified outlet emitter sits over the centre of the three gates.
+    // Their individual jets fan out and merge within two channel widths.
+    float jet=0.0;
+    if(outlet) {
+        float tap=min(abs(p.y),abs(abs(p.y)-span*0.65));
+        jet=1.0-smoothstep(0.07,0.30+0.21*fromWall,tap/span);
+        head=smoothstep(-0.09,0.14,p.x/span)*(1.0-smoothstep(0.46,2.1,fromWall))*(0.15+0.85*jet);
+    }
+    float gain=b.z*wet*envelope*head*smoothstep(0.0,0.68,age)
+        *(1.0-smoothstep(0.68,1.0,distance2/(reach*reach)));
+    [branch] if(gain<=0.0) return;
+
+    // Lengthen the upstream travel time as the channel broadens. Fine
+    // ripples move at the local speed of the transported coarse foam.
+    float run=p.x*((flood || outlet) ? 1.0 : 1.0+0.13*fromWall);
+    float speed=clamp(span*0.43,24.0,72.0)*(flood ? 1.0 : 0.8);
+    float bank=mapped ? 1.0-smoothstep(1.0,15.0,depth) : 0.0;
+    if(mapped) speed=clamp(span*0.56,26.0,88.0);
+    float2 q=float2(run-speed*age,(flood || outlet) ? p.y : p.y/(1.0+0.62*fromWall/(1.0+fromWall)));
+    if(mapped) {
+        // Keep sub-cell shear bounded. Multiplying a lateral speed gradient
+        // by the entire age of the flood stretches the foam without limit.
+        float shear=p.x*0.052+p.y*0.021-age*0.85;
+        float roll=q.x*0.043+p.y*0.015+1.6*age;
+        q+=float2(6.7*sin(roll),4.3*cos(roll*1.7))+
+            bank*float2(7.5*sin(shear),9.0*cos(shear));
+    }
+    float bend=oceanNoise(q*float2(0.013,0.031)+float2(0.12,-0.07)*age)-0.5;
+    float2 warped=q+float2(18.0,13.0)*bend;
+    float eddy=oceanNoise(warped*float2(0.04,0.087)+float2(-0.23,0.18)*age);
+    float2 trail=warped+float2(-7.0,5.0)*eddy;
+    float streak=oceanNoise(trail*float2(0.062,0.26));
+    float breaking=oceanNoise(trail*float2(0.19,0.115)+float2(0.38,0.16)*age);
+    float detail=1.0-smoothstep(1.3,4.0,footprint);
+    float lip=(1.0-smoothstep(0.05,1.2,fromWall))*(1.0-smoothstep(0.25,0.8,abs(across)/span));
+    // Break the current where the drop strikes the pool. Beyond that boil
+    // the same foam stretches into smaller, broken trails along the valley.
+    float plunge=flood ? 1.0-smoothstep(0.20,1.04,length(float2(p.x/span-0.79,p.y/span*1.52))+0.55*bend) : 0.0;
+    float crest=flood ? max(plunge,smoothstep(0.28,0.45,rise/span)) : lip;
+    float surge=1.0-smoothstep(16.0,60.0,age);
+    float strength=gain*(0.61+0.39*surge)*(flood ? 0.91+0.35*plunge : 0.45+0.46*lip);
+    if(outlet) {
+        crest=jet*(1.0-smoothstep(0.19,1.02,fromWall));
+        strength=gain*(0.77+0.45*crest);
+    }
+    float2 ripples=float2(breaking-0.5,streak-0.5)*detail;
+    float2 slope=strength*(float2(eddy-0.5,bend)*0.43+ripples*0.39);
+    r.slope+=b.xy*slope.x+side*slope.y;
+    float coverage=smoothstep(0.51,0.86,0.32*eddy+0.38*streak+0.30*breaking+0.09*bend+0.15*crest);
+    float white=saturate(strength*(0.78*coverage+crest*0.14+0.05*breaking));
+    if(mapped) {
+        float fringe=(1.0-smoothstep(1.3,5.8,depth+2.7*bend))*smoothstep(0.05,1.25,depth);
+        float froth=smoothstep(0.30,0.79,0.49*streak+0.32*eddy+0.19*breaking+0.12*history);
+        float breaker=smoothstep(0.23,1.08,steepness);
+        float train=history*(0.15+0.86*froth)+fringe*(0.14+0.83*froth);
+        float foamLine=breaker*smoothstep(0.39,0.84,0.52*breaking+0.48*eddy+0.17*bend);
+        white=max(white,saturate(gain*(0.76*train+crest*(0.08+0.31*coverage)+0.40*foamLine)));
+        // Silt is strongest over freshly covered banks, then settles out
+        // behind the surge. The deeper current retains its original colour.
+        float load=saturate((bank*0.76+crest*0.33+0.40*breaker+0.14)*(0.67+0.65*bend));
+        float mud=gain*load*(0.16+0.59*surge)*(1.0-0.75*plunge);
+        r.stain=float4(lerp(float3(0.18,0.17,0.115),float3(0.36,0.29,0.17),eddy),mud);
+        r.film=float4(float3(0.30,0.235,0.13),mud*0.36);
+    }
+    float lace=waterFoamContactPatches(trail,white,footprint,age);
+    r.foam=max(r.foam,waterFoamFreshClumps(q,lace,footprint,age,0.58));
+    r.trough=max(r.trough,saturate(strength*(0.64-0.64*eddy)));
+}
 // b = heading vector, remaining strength and age in game seconds.
 // c = kind, fraction submerged, half beam and time since the deck went under.
 // Keep the moving froth and the much slower surface residue independent.
@@ -156,12 +269,25 @@ void waterReaction(inout SurfaceReaction r,float2 p,float2 delta,float radius,fl
     float d=sqrt(d2), q=d/radius;
     float2 radial=delta/max(d,0.01);
     float gain=strength*wet;
-    if(kind<3.5) {
+    if(kind<3.5 || kind==12.0) {
         // The slow broad crest also lifts the mesh. The fine trailing
         // ripples and the breaking lip are resolved in the water material.
         float t=saturate(age/max(life,0.01));
         float width=max(crestShape.y,0.01);
         float x=(d-crestShape.x)/width;
+        // Falling wreckage keeps churning inside the expanding wave while
+        // the stock vertical spray falls back. No oil slick or bed stain.
+        if(kind==12.0) {
+            float churn=gain*(1.0-smoothstep(0.32,1.0,t))*(1.0-smoothstep(0.10,0.49,q));
+            float eddy=oceanNoise(p*0.088+float2(0.4,-0.3)*age);
+            float spray=oceanNoise(p*0.22+eddy+float2(-0.63,0.52)*age);
+            float surge=sin(d*0.68-8.6*age+eddy*5.0);
+            r.slope+=churn*(radial*surge*0.25+float2(eddy-0.5,spray-0.5)*0.35);
+            float white=saturate(churn*smoothstep(0.18,0.83,0.6*eddy+0.4*spray+0.1*surge));
+            r.foam=max(r.foam,waterFoamFreshClumps(p,white,footprint,age,0.66));
+            if(churn>r.boil) {r.boil=churn; r.clock=age;}
+            gain*=0.74;
+        }
         if(x>2.2 || x< -7.0) return;
         float fine=oceanNoise(p*0.26+float2(1.7,-2.1)*t);
         float patch=oceanNoise(p*0.065+float2(-0.72,0.43)*t);

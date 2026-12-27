@@ -1326,7 +1326,15 @@ float4 oceanMeshHullDiagnostic(float3 world,float level,float time,float offshor
 float4 main(Input input) : SV_Target
 {
     input.Position.xy *= waterPixelScale();
-    float2 screenUV = (input.Position.xy - Viewport.xy) / max(Viewport.zw, float2(1.0, 1.0));
+)HLSL";
+    if(aircraftRipples && !river) hlsl+=R"HLSL(
+    [branch] if(OpticalParameters.w==-4.0) {
+        float4 sheet=damSheet(input.TexCoord0,input.TexCoord1.x,OpticalParameters.x,OpticalParameters.y,SunColour.rgb);
+        sheet.rgb*=Texture3.Sample(Sampler3,input.TexCoord3).rgb;
+        return sheet;
+    }
+)HLSL";
+    hlsl+=R"HLSL(    float2 screenUV = (input.Position.xy - Viewport.xy) / max(Viewport.zw, float2(1.0, 1.0));
     float4 worldH = mul(float4(screenUV * float2(2.0, -2.0) + float2(-1.0, 1.0), input.Position.z, 1.0), WorldFromClip);
     float3 world = worldH.xyz / worldH.w;
     float2 dx = ddx(world.xy), dy = ddy(world.xy);
@@ -1366,7 +1374,9 @@ float4 main(Input input) : SV_Target
     // Their original material mapping is world.xy/150. Legacy grids and rivers keep their UVs.
     float meshCorrection=OpticalParameters.w>0.5?input.TexCoord0.x:0.0;
     float2 materialUV=OpticalParameters.w>0.5?world.xy/150.0:input.TexCoord0;
-    float4 base = Texture0.Sample(Sampler0, materialUV);
+)HLSL";
+    if(aircraftRipples && !river) hlsl+="    if(OpticalParameters.w< -1.5) materialUV=world.xy/150.0;\n";
+    hlsl+=R"HLSL(    float4 base = Texture0.Sample(Sampler0, materialUV);
     float baseLevel = input.TexCoord1.y;
     float3 bottom = bottomPosition(input.Position.xy, world, baseLevel);
     float3 shoreSceneBottom=bottom; // un-refracted scene hit used by the guarded terrain-match heuristic
@@ -1465,6 +1475,15 @@ float4 main(Input input) : SV_Target
     float rotorBedDepth=baseLevel-surfaceTerrainHeight;
     float2 rotorBedGradient=fftParameterGradient(rotorBedDepth,dx,dy);
     float rotorBedDistance=max(rotorBedDepth,0.0)/max(length(rotorBedGradient),0.0001);
+    bool mappedFlood=OpticalParameters.w==-2.0 || OpticalParameters.w==-3.0;
+    float2 floodTangent=0;
+    float2 floodSlope=0;
+    [branch] if(mappedFlood) {
+        floodTangent=fftParameterGradient(input.TexCoord0.x,dx,dy);
+        floodSlope=(input.Diffuse.ra*255.0-128.0)/63.0;
+        input.Diffuse.ra=float2(1.0,SunColour.w);
+    }
+    float floodFoam=mappedFlood ? saturate(-input.TexCoord1.x) : -1.0;
 )HLSL";
         if(river) hlsl+=R"HLSL(
     // U crosses a river strip from one bank to the other. Its world gradient
@@ -1510,11 +1529,16 @@ float4 main(Input input) : SV_Target
             if(physicalRotorSurface && c.x==0.0 && c.w==1.0) continue;
             float2 delta=world.xy-a.xy;
             float radius=max(a.w,0.01);
+            if(c.x==13.0) {
+                damReaction(reaction,delta,radius,b,c,baseLevel,min(depth,rotorBedDepth),footprint,
+                            input.TexCoord0,floodTangent,floodFoam,length(floodSlope));
+                continue;
+            }
             if(abs(baseLevel-a.z)>2.0) continue;
             if(c.x>2.5) {
                 float waterDepth=min(depth,rotorBedDepth);
                 float wet=smoothstep(0.04,0.95,waterDepth);
-                if(c.x>=9.5) {
+                if(c.x==10.0 || c.x==11.0) {
                     wreckReaction(reaction,delta,radius,b,c,wet,footprint);
                     continue;
                 }
@@ -1658,7 +1682,14 @@ float4 main(Input input) : SV_Target
     float2 attenuationSlope = float2(du*parameterDy.y - dv*parameterDx.y, dv*parameterDx.x - du*parameterDy.x) * invDet;
     float zu = ddx(baseLevel), zv = ddy(baseLevel);
     float2 baseSlope = float2(zu*parameterDy.y - zv*parameterDx.y, zv*parameterDx.x - zu*parameterDy.x) * invDet;
-    float cu=ddx(meshCorrection),cv=ddy(meshCorrection);
+)HLSL";
+    if(aircraftRipples) hlsl+=R"HLSL(
+    if(mappedFlood) {
+        // Blend small undulations back over the interpolated main wave.
+        baseSlope=floodSlope+clamp(baseSlope-floodSlope,-0.13,0.13)*0.42;
+    }
+)HLSL";
+    hlsl+=R"HLSL(    float cu=ddx(meshCorrection),cv=ddy(meshCorrection);
     float2 correctionSlope=float2(cu*parameterDy.y-cv*parameterDx.y,cv*parameterDx.x-cu*parameterDy.x)*invDet;
     float2 slope = baseSlope + wave.yz * attenuation + wave.x * attenuationSlope + correctionSlope;
 )HLSL";
@@ -2473,6 +2504,7 @@ float4 main(Input input) : SV_Target
 	} else {
 		hlsl += "    float4 edge = Texture3.Sample(Sampler3, input.TexCoord3);\n";
 		hlsl += "    current = float4(saturate(surface) * edge.rgb, saturate(depth * 2.0) * lerp(input.Diffuse.a * base.a, step(0.001, input.Diffuse.a * base.a), WATER_REFRACTION_QUALITY == 2 ? 1.0 : SceneParameters.x));\n";
+        if(aircraftRipples) hlsl+="    if(mappedFlood) current.a*=smoothstep(0.0,2.1,rotorBedDepth);\n";
 	}
 	// Developer captures isolate the actual water inputs; normal game output is unaffected.
 	const char *debug = getenv("ZH_WATER_DEBUG");

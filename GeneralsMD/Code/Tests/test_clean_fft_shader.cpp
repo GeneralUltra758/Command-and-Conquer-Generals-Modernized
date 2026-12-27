@@ -17,6 +17,9 @@ TEST(water_without_an_event_packet_keeps_the_ambient_clock) {
         CHECK(pixel.find("bubbleTime")==std::string::npos);
         CHECK(pixel.find("waterReaction(")==std::string::npos);
         CHECK(pixel.find("wreckReaction(")==std::string::npos);
+        CHECK(pixel.find("damReaction(")==std::string::npos);
+        CHECK(pixel.find("damSheet(")==std::string::npos);
+        CHECK(pixel.find("floodTangent")==std::string::npos);
     }
 }
 
@@ -48,6 +51,12 @@ TEST(clean_shader_stages_compile_with_split_cache_bindings) {
         CHECK(pixel.find("second ? world.xy-b.xy : delta")!=std::string::npos);
         CHECK(pixel.find("waterReaction(reaction,world.xy,offset,reach,profile")!=std::string::npos);
         CHECK(pixel.find("wreckReaction(reaction,delta,radius,b,c,wet,footprint)")!=std::string::npos);
+        CHECK(pixel.find("damReaction(reaction,delta,radius,b,c,baseLevel")!=std::string::npos);
+        CHECK(pixel.find("damSheet(input.TexCoord0")!=std::string::npos);
+        CHECK(pixel.find("if(mappedFlood) current.a*=smoothstep(")!=std::string::npos);
+        CHECK(pixel.find("floodTangent=fftParameterGradient(input.TexCoord0.x")!=std::string::npos);
+        CHECK(pixel.find("floodFoam=mappedFlood ? saturate(-input.TexCoord1.x)")!=std::string::npos);
+        CHECK(pixel.find("kind==12.0")!=std::string::npos);
         CHECK((pixel.find("float fftWeight=FftParameters.x;")!=std::string::npos)==activeMain);
         CHECK((pixel.find("if(meshFftWeight>0.0")!=std::string::npos)==activeMain);
         if(activeMain) CHECK(pixel.find(",meshFftWeight);")!=std::string::npos);
@@ -109,6 +118,8 @@ TEST(aircraft_ripples_compile_in_river_shader) {
     CHECK(pixel.find("body=lerp(body,reaction.stain.rgb")!=std::string::npos);
     CHECK(pixel.find("bubbleTime=2.7*reaction.clock")!=std::string::npos);
     CHECK(pixel.find("rotorShoreDistance=min(riverU,1.0-riverU)")!=std::string::npos);
+    CHECK(pixel.find("damSheet(input.TexCoord0")==std::string::npos);
+    CHECK(pixel.find("if(mappedFlood) current.a*=")==std::string::npos);
     CHECK(pixel.find("wet*=rotorWaterPath(world.xy,a.xy")!=std::string::npos);
     CHECK(pixel.find("rotorBankDistance=min(rotorShoreDistance,rotorBedDistance)")!=std::string::npos);
     CHECK(pixel.find("gain=rotorBankReturn(world.xy,a.xy")!=std::string::npos);
@@ -135,6 +146,8 @@ TEST(clean_provider_leaves_direct3d_programs_identical) {
         CHECK(EngineShader_Pixel_Program(program,pipeline,requested,COMBINER_SHADER_TARGET_D3D11,true,true));
         CHECK(standard==requested);
         CHECK(requested.find("FftCleanDepth")==std::string::npos);
+        CHECK(requested.find("damSheet(")==std::string::npos);
+        CHECK(requested.find("mappedFlood")==std::string::npos);
     }
 }
 

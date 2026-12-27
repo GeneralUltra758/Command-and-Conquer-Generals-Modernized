@@ -12,6 +12,7 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/HelicopterSlowDeathUpdate.h"
 #include "GameLogic/Module/SlowDeathBehavior.h"
@@ -38,6 +39,9 @@ bool navalTrace() {
 struct State final : Snapshot {
     History history;
     VesselLosses losses;
+    Breach breach;
+    Breach::Flow outlet;
+    int outletTick=-1;
     Frame next, current;
     struct Vent { Point at; int tick; };
     std::array<Vent,48> vents{};
@@ -64,8 +68,8 @@ struct State final : Snapshot {
     void xfer(Xfer *x) override {
         const bool loading=x->getXferMode()==XFER_LOAD;
         if(loading) reset();
-        XferVersion version=losses.count ? 3 : 1;
-        x->xferVersion(&version,3);
+        XferVersion version=breach.start>=0 ? 4 : losses.count ? 3 : 1;
+        x->xferVersion(&version,4);
         x->xferInt(&history.observer);
         x->xferInt(&history.tick);
         x->xferUnsignedInt(&history.count);
@@ -114,6 +118,14 @@ struct State final : Snapshot {
                 std::fprintf(stderr,"naval-restore: tick=%d ship=%u hull=%u start=%d gone=%d\n",
                     history.tick,v.ship,v.hull,v.start,v.gone);
         }
+        if(version<4) return;
+        x->xferReal(&breach.x);
+        x->xferReal(&breach.y);
+        x->xferReal(&breach.heading);
+        x->xferReal(&breach.halfWidth);
+        x->xferReal(&breach.probe);
+        x->xferInt(&breach.start);
+        if(!breach.valid(history.tick)) throw XFER_INVALID_PARAMETERS;
     }
 };
 
@@ -237,14 +249,20 @@ void throwSpray(const Pulse &p) {
     }
 }
 
+History &historyAt(int tick) {
+    auto &h=state().history;
+    const int viewer=TheObserverCamera.getShroudPlayerIndex();
+    if(h.observer!=viewer || tick<h.tick) reset();
+    if(h.tick!=tick) h.advance(tick,viewer,LOGICFRAMES_PER_GAME_SECOND_REAL);
+    return h;
+}
+
 void beginLoss(VesselLoss v) {
     if(!enabled() || !TheGameLogic || !visible(v.at)) return;
     auto &s=state();
     const float rate=LOGICFRAMES_PER_GAME_SECOND_REAL;
-    const int viewer=TheObserverCamera.getShroudPlayerIndex();
     v.start=int(TheGameLogic->getFrame());
-    if(s.history.observer!=viewer || v.start<s.history.tick) reset();
-    if(s.history.tick!=v.start) s.history.advance(v.start,viewer,rate);
+    historyAt(v.start);
     if(!s.losses.add(v)) return;
     // The existing weapon and the hull share a pressure wave where possible.
     // A submerged loss releases air, without an above-water explosion.
@@ -315,7 +333,12 @@ bool advanceWater(State &s,int now,float rate,Frame *picture) {
     const int viewer=TheObserverCamera.getShroudPlayerIndex();
     if(s.history.observer!=viewer || now<s.history.tick) reset();
     s.history.advance(now,viewer,rate);
-    if(picture) picture->count=picture->steamCount=picture->listCount=0;
+    if(picture) {
+        picture->count=picture->steamCount=picture->listCount=0;
+        picture->flow=s.breach.start<0 && s.outletTick==now ? s.outlet : s.breach.sample(now,rate,[](float x,float y,float &z) {
+            return TheTerrainLogic->isUnderwater(x,y,&z);
+        });
+    }
     if(s.losses.count) updateLosses(s,now,rate,picture);
     return true;
 }
@@ -329,13 +352,15 @@ void reset() {
     auto &s=state();
     s.history={};
     s.losses={};
+    s.breach={};
+    s.outletTick=-1;
     s.next=s.current={};
     s.ventCount=s.sprayCount=0;
     s.sprayTick=-1;
     s.fields={};
 }
 Snapshot *snapshot() { return &state(); }
-bool empty() { return !state().history.count && !state().losses.count; }
+bool empty() { return !state().history.count && !state().losses.count && state().breach.start<0; }
 const Frame &published() {return state().current;}
 
 unsigned takeWreckEmitterAge(unsigned drawable) {
@@ -368,6 +393,29 @@ WaterFoamParticlePolicy::Vessel vesselRole(const Object &object) {
     return WaterFoamParticlePolicy::HoverRole(surfaces==LOCOMOTORSURFACE_WATER,
         surfaces==(LOCOMOTORSURFACE_GROUND|LOCOMOTORSURFACE_WATER),object.isKindOf(KINDOF_BOAT),
         object.isKindOf(KINDOF_TRANSPORT),contain ? contain->getContainMax() : 0);
+}
+
+void damBreak(const Object &dam,bool fromSave) {
+    if(!enabled() || !TheGameLogic) return;
+    int start=int(TheGameLogic->getFrame());
+    if(fromSave) {
+        const auto *body=dam.getBodyModule();
+        if(!body || body->getDamageState()!=BODY_RUBBLE || state().breach.start>=0) return;
+        // Use the old save's last hit time instead of restarting the surge.
+        // If that timestamp was unset, use the age of the match.
+        const auto last=body->getLastDamageTimestamp();
+        start=last<=TheGameLogic->getFrame() ? int(last) : 0;
+    }
+    const auto &p=*dam.getPosition();
+    const auto &g=dam.getGeometryInfo();
+    const float width=std::clamp(g.getMajorRadius(),12.f,500.f);
+    const float probe=std::clamp((std::max)(1.75f*g.getMinorRadius(),.32f*width),8.f,500.f);
+    const Breach breach{p.x,p.y,dam.getOrientation(),width,probe,start};
+    LogicThread::callAfterTick([breach] {
+        if(!enabled() || !TheGameLogic || !visible({breach.x,breach.y,0})) return;
+        historyAt(int(TheGameLogic->getFrame()));
+        state().breach=breach;
+    });
 }
 
 void vesselDeath(const Object &ship) {
@@ -426,6 +474,37 @@ void vesselWreck(const Object &source,const Object &replacement) {
     });
 }
 
+bool damOutlet(ParticleSystem &system,const Coord3D &at,float level) {
+    if(!enabled() || !TheGameLogic || std::abs(at.z-level)>16.f) return false;
+    const auto id=system.getAttachedDrawable()!=INVALID_DRAWABLE_ID
+        ? system.getAttachedDrawableObjectForDraw() : system.getAttachedObject();
+    if(id==INVALID_ID) return false;
+    const auto *dam=TheGameLogic->findObjectByID(id);
+    if(!dam || !visible({at.x,at.y,level})) return false;
+    const int tick=int(TheGameLogic->getFrame());
+    historyAt(tick);
+    auto &s=state();
+    // A previous damage state's decal can finish fading after its emitter
+    // is gone. It must not restart the flow or cover the new spillway.
+    if(system.isDestroyed() || s.breach.start>=0) return true;
+    const auto &p=*dam->getPosition();
+    float dx=-std::sin(dam->getOrientation()),dy=std::cos(dam->getOrientation());
+    if((at.x-p.x)*dx+(at.y-p.y)*dy<0) {dx=-dx;dy=-dy;}
+    const float width=std::clamp(.5f*dam->getGeometryInfo().getMajorRadius(),12.f,250.f);
+    s.outlet={{at.x,at.y,level},dx,dy,width,tick/LOGICFRAMES_PER_GAME_SECOND_REAL,1.f,true};
+    s.outletTick=tick;
+    return true;
+}
+
+bool debrisSplash(const Coord3D &at) {
+    if(!enabled() || !TheTerrainLogic || !TheGameLogic) return false;
+    Point p{at.x,at.y,0};
+    if(!TheTerrainLogic->isUnderwater(p.x,p.y,&p.z) || std::abs(at.z-p.z)>5.f || !visible(p)) return false;
+    const int tick=int(TheGameLogic->getFrame());
+    // The effect list already emits a spray column at this contact.
+    return historyAt(tick).add({p,46.f,tick,Debris,false,true},LOGICFRAMES_PER_GAME_SECOND_REAL);
+}
+
 void hit(const Coord3D &at,const VegetationEffects::Hit &hit,bool fallback) {
     if(hit.timedFlame || !enabled() || !TheTerrainLogic || !TheGameLogic || !(hit.radius>0)) return;
     const bool heat=VegetationEffects::flame(hit.effect);
@@ -440,11 +519,7 @@ void hit(const Coord3D &at,const VegetationEffects::Hit &hit,bool fallback) {
     if(at.z>wet.z && TheTerrainLogic->findBridgeAt(&at)) return;
     if(fallback && at.z>wet.z+10) return;
     p.at.z=wet.z;
-    auto &h=state().history;
-    const int viewer=TheObserverCamera.getShroudPlayerIndex();
-    if(h.observer!=viewer || tick<h.tick) reset();
-    if(h.tick!=tick) h.advance(tick,viewer,LOGICFRAMES_PER_GAME_SECOND_REAL);
-    if(h.add(p,LOGICFRAMES_PER_GAME_SECOND_REAL) && trace())
+    if(historyAt(tick).add(p,LOGICFRAMES_PER_GAME_SECOND_REAL) && trace())
         std::fprintf(stderr,"water-hit: tick=%d kind=%u x=%.1f y=%.1f z=%.1f radius=%.1f fx=%d\n",
             tick,unsigned(kind),at.x,at.y,p.at.z,radius,int(fallback));
 }
@@ -527,7 +602,8 @@ void publish() {
     s.next.prepareCrests();
     s.current=s.next;
     if(trace() && s.history.tick>=0 && s.history.tick%15==0)
-        std::fprintf(stderr,"water-frame: tick=%d count=%u pulses=%u steam=%u spray=%u\n",
-            s.history.tick,s.current.count,s.history.count,s.ventCount,s.sprayCount);
+        std::fprintf(stderr,"water-frame: tick=%d count=%u pulses=%u steam=%u spray=%u flow=%.2f upper=%.2f\n",
+            s.history.tick,s.current.count,s.history.count,s.ventCount,s.sprayCount,
+            s.current.flow.strength,s.current.flow.at.z);
 }
 } // namespace WaterInteractions

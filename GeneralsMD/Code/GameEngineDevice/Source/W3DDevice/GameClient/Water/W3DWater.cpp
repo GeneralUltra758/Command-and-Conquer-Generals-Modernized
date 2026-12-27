@@ -45,6 +45,8 @@
 #include "GameClient/WaterInteractions.h"
 #include "GameClient/AircraftWaterSurface.h"
 #if ZH_VULKAN_WATER
+#include "Common/OptionsCatalog.h"
+#include "Platform/WaterFlood.h"
 #include "Platform/RenderTiming.h"
 #endif
 #include "Platform/WaterAircraftRipple.h"
@@ -136,6 +138,7 @@
 #include "GameLogic/TerrainLogic.h"
 #include "W3DDevice/GameClient/W3DShaderManager.h"
 #include "W3DDevice/GameClient/W3DDisplay.h"
+#include "W3DDevice/GameClient/W3DSmoothMotion.h"
 #include "W3DDevice/GameClient/W3DPoly.h"
 #include "W3DDevice/GameClient/W3DScene.h"
 #include "W3DDevice/GameClient/W3DCustomScene.h"
@@ -194,6 +197,13 @@ typedef VertexFormatXYZDUV2 MaterMeshVertexFormat;
 
 #if ZH_MODERN_WATER
 #if ZH_VULKAN_WATER
+// Match the displayed models between simulation samples, including captures
+// with several pictures per tick. The saved clock stays on integer ticks.
+static float waterPictureDelay()
+{
+	return TheSmoothMotionActive ? (1.0f-TheSmoothMotionAlpha)/LOGICFRAMES_PER_GAME_SECOND_REAL : 0.0f;
+}
+
 static bool impactTouchesQuad(const Vector3 points[4])
 {
 	const auto &frame=WaterInteractions::published();
@@ -2662,7 +2672,12 @@ void WaterRenderObjClass::setupModernWaterShader(Bool river, Bool heightCorrecti
 	// Projected water has uniform opacity. Move it out of the vertex while
 	// blue/alpha carry signed current, preserving obstacle red and foam green.
 	const Real opacity=Real((m_settings[m_tod].waterDiffuse>>24)&255)/255.f;
-	const D3DXVECTOR4 light(colour.red, colour.green, colour.blue, turnFlow ? 2.f+opacity : 0.f);
+	D3DXVECTOR4 light(colour.red, colour.green, colour.blue, turnFlow ? 2.f+opacity : 0.f);
+#if ZH_VULKAN_WATER
+	// On the moving grid, alpha is the second component of the smooth
+	// gradient. Preserve the same uniform opacity as the original mesh.
+	if(m_drawingFlood) light.w=Real(((m_settings[m_tod].waterDiffuse>>24)-0x20)&255)/255.f;
+#endif
 	setModernWaterConstants(1, parameters, 1);
 	setModernWaterConstants(2, area, 1);
 	setModernWaterConstants(3, direction, 1);
@@ -2691,7 +2706,8 @@ void WaterRenderObjClass::setupModernWaterShader(Bool river, Bool heightCorrecti
 			bounds[2]=max(bounds[2],r.x+reach); bounds[3]=max(bounds[3],r.y+reach);
 		}
 	}
-	const unsigned rippleCount=WaterInteractions::published().append(ripplePacket,aircraftCount);
+	const unsigned rippleCount=WaterInteractions::published().append(ripplePacket,aircraftCount,
+		river ? nullptr : &m_modernOpticalLevel,m_modernFoamFixedGrid,waterPictureDelay());
 	setModernWaterConstants(WaterAircraftRipple::Register, &ripplePacket[0][0],
 		rippleCount ? WaterAircraftRipple::HeaderRegisters+rippleCount*WaterAircraftRipple::EventRegisters : 1);
 #endif
@@ -2700,9 +2716,13 @@ void WaterRenderObjClass::setupModernWaterShader(Bool river, Bool heightCorrecti
 		m_modernHeightSide * MAP_XY_FACTOR, 255.0f * MAP_HEIGHT_SCALE, m_modernHeightTexture ? 1.0f : 0.0f);
 	setModernWaterConstants(5, terrain, 1);
 	TextureClass *optical = river ? NULL : modernWaterOpticalTexture(m_modernOpticalLevel);
-	const D3DXVECTOR4 optics(TheWaterTransparency->m_transparentWaterDepth,
+	D3DXVECTOR4 optics(TheWaterTransparency->m_transparentWaterDepth,
 		TheWaterTransparency->m_minWaterOpacity, optical ? 1.0f : 0.0f,
 		heightCorrection && !river ? (rotorHeight ? 3.0f : 1.0f) : (rotorHeight ? -1.0f : 0.0f));
+#if ZH_VULKAN_WATER
+	// The fixed flood grid carries flow coordinates, with or without aircraft wakes.
+	if(m_drawingFlood) optics.w=rotorHeight ? -3.f : -2.f;
+#endif
 	setModernWaterConstants(6, optics, 1);
 	D3DXVECTOR4 materialColor, materialParameters, materialOptics, materialSurface;
 	getModernWaterMaterial(&materialColor.x, &materialParameters.x, &materialOptics.x, &materialSurface.x);
@@ -4680,6 +4700,7 @@ void WaterRenderObjClass::updateMapOverrides(void)
 void WaterRenderObjClass::reset( void )
 {
 #if ZH_VULKAN_WATER
+	m_damField.reset();
 	m_riverWakes.Clear();
 	invalidateWaterPathCapture();
 	m_waterPathCadence = {};
@@ -4761,6 +4782,24 @@ void WaterRenderObjClass::takeGridForDraw(void)
 	grid->getTransform(&m_drawnTransform);
 	m_drawnMotionEnabled = grid->isMotionEnabled();
 	m_drawnPushed = grid->wasPushed();
+#if ZH_VULKAN_WATER
+	// Copy the authored course while logic is stopped. A draw must never follow
+	// live waypoint links, including when a map is reset behind the renderer.
+	const auto &flow=WaterInteractions::published().flow;
+	// wasPushed() is a transient flag. The saved breach and mesh also
+	// identify a settled flood after loading, when the guide has gone.
+	if(!m_drawnMotionEnabled || !m_useModernWater || !(flow.strength>0) || flow.outlet)
+		m_damField.reset();
+	else if(!m_damField) {
+		m_damField=std::make_unique<WaterFlood::Field>();
+		const Waypoint *p=TheTerrainLogic->getWaypointByName("WaveGuide1");
+		for(int i=0;p && i<64;++i) {
+			const Coord3D &v=*p->getLocation();
+			m_damField->guide.push_back({v.x,v.y});
+			p=p->getNumLinks()==1 ? p->getLink(0) : nullptr;
+		}
+	}
+#endif
 	m_drawnCellsX = grid->getCellsX();
 	m_drawnCellsY = grid->getCellsY();
 	m_drawnCellSize = grid->getCellSize();
@@ -4768,6 +4807,14 @@ void WaterRenderObjClass::takeGridForDraw(void)
 	{
 		const WaterMeshData *mesh = grid->getMeshData();
 		m_drawnMesh.assign(mesh, mesh + (m_drawnCellsX+1+2)*(m_drawnCellsY+1+2));
+#if ZH_VULKAN_WATER
+		if(m_damField && !m_drawnPushed) {
+			for(const auto &v:m_drawnMesh) if(v.preferredHeight && v.height>.05f) {
+				m_drawnPushed=TRUE;
+				break;
+			}
+		}
+#endif
 	}
 }
 
@@ -6714,6 +6761,62 @@ void WaterRenderObjClass::renderSkyBlend(void)
 	DX8Wrapper::Set_Transform(D3DTS_PROJECTION, oldProjection);
 }
 
+#if ZH_MODERN_WATER && ZH_VULKAN_WATER
+// Draw a single translucent sheet between the lip and the moving pool. The
+// water program supplies lighting, shroud and the falling ribbons of foam.
+void WaterRenderObjClass::drawDamSpillway(Bool fine)
+{
+	const int cols=fine ? 36 : 20, rows=fine ? 22 : 14;
+	const int count=(cols+1)*(rows+1), triangles=cols*rows*2;
+	const auto height=[&](int i,int j) {
+		return m_drawnMesh[(j+1)*(m_drawnCellsX+3)+1+i].height;
+	};
+	DynamicVBAccessClass vertices(BUFFER_TYPE_DYNAMIC_DX8,dynamic_fvf_type,count);
+	{
+		DynamicVBAccessClass::WriteLockClass lock(&vertices);
+		VertexFormatXYZNDUV2 *v=lock.Get_Formatted_Vertex_Array();
+		for(int j=0;j<=rows;++j) for(int i=0;i<=cols;++i,++v) {
+			const auto p=m_damField->fall(2.f*i/cols-1.f,float(j)/rows,height);
+			v->x=p.xy.x;v->y=p.xy.y;v->z=p.z;
+			v->nx=v->ny=0.f;v->nz=1.f;
+			v->diffuse=0xffffffff;
+			v->u1=p.across;v->v1=p.down;
+			v->u2=p.glint;v->v2=p.z;
+		}
+	}
+	DynamicIBAccessClass indices(BUFFER_TYPE_DYNAMIC_DX8,triangles*3);
+	{
+		DynamicIBAccessClass::WriteLockClass lock(&indices);
+		UnsignedShort *index=lock.Get_Index_Array();
+		for(int j=0;j<rows;++j) for(int i=0;i<cols;++i) {
+			const int a=j*(cols+1)+i,b=a+cols+1;
+			*index++=a;*index++=b;*index++=b+1;
+			*index++=a;*index++=b+1;*index++=a+1;
+		}
+	}
+	Matrix3D identity(1);
+	// The preceding fixed grid used a rotated local transform. Invalidate
+	// its cached shroud stage before binding the world-space ribbon.
+	if(TheTerrainRenderObject->getShroud()) W3DShaderManager::resetShader(W3DShaderManager::ST_SHROUD_TEXTURE);
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,identity);
+	DX8Wrapper::Set_Vertex_Buffer(vertices);
+	DX8Wrapper::Set_Index_Buffer(indices,0);
+	m_modernFoamFixedGrid=TRUE;
+	setupFlatWaterShader();
+	m_modernFoamFixedGrid=FALSE;
+	const auto f=WaterInteractions::published().flow.presented(waterPictureDelay());
+	const float sheet[4]={f.age,f.strength,f.halfWidth,-4.f};
+	setModernWaterConstants(6,sheet,1);
+	RenderUInt32 cull;
+	DX8Wrapper::_Get_D3D_Device()->GetRenderState(D3DRS_CULLMODE,&cull);
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_CULLMODE,D3DCULL_NONE);
+	DX8Wrapper::Draw_Triangles(0,triangles,0,count);
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_CULLMODE,cull);
+	if(TheTerrainRenderObject->getShroud()) W3DShaderManager::resetShader(W3DShaderManager::ST_SHROUD_TEXTURE);
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,Transform);
+}
+#endif
+
 //Defines for procedural water animation.
 #define WATER_FREQ	(2.0*3.2831/4.0)	//2pi (full cycle) cover 4 units
 #define WATER_AMP	(1.0f)
@@ -6749,6 +6852,25 @@ void WaterRenderObjClass::renderWaterMesh(void)
 	Bool overflowJetGrid=FALSE;
 	AircraftWaterSurface::FoamField::JetReceiver overflowJetReceiver;
 #if ZH_MODERN_WATER && ZH_VULKAN_WATER
+	const auto flow=WaterInteractions::published().flow.presented(waterPictureDelay());
+	Bool mappedFlood=FALSE;
+	Bool fineFlood=FALSE;
+	if(m_damField && m_useModernWater && m_trapezoidWaterPixelShader && Transform.Get_Z_Vector().Z>.999f &&
+	   TheTerrainRenderObject && TheTerrainRenderObject->getMap()) {
+		const Vector3 origin=Transform.Get_Translation(),axis=Transform.Get_X_Vector();
+		const WaterFlood::Grid grid{mx,my,{origin.X,origin.Y},{axis.X,axis.Y},cellSizeX,origin.Z};
+		WorldHeightMap *map=TheTerrainRenderObject->getMap();
+		Real preferred=0;
+		bool raised=m_drawnPushed;
+		for(const auto &v:m_drawnMesh) {
+			raised=raised || v.height>.05f;
+			if(v.preferredHeight) {preferred=v.preferredHeight;raised=true;break;}
+		}
+		fineFlood=TheGlobalData->m_graphicsQuality>=TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA];
+		mappedFlood=m_damField->update(grid,flow,preferred,fineFlood,
+			[&](int x,int y){return meshData[(y+1)*(mx+2)+1+x].height;},
+			[&](WaterFlood::Vec p){return -WaterTerrainDepth(map,p.x,p.y,0.f);},raised);
+	}
 	const auto &surface=AircraftEffects_waterSurface();
 	if (m_useModernWater && m_trapezoidWaterPixelShader && surface.count && Transform.Get_Z_Vector().Z>.99f) {
 		// The grid transform rotates around Z. Its simulation owns the base
@@ -6902,6 +7024,20 @@ void WaterRenderObjClass::renderWaterMesh(void)
 				vb->u2=0.0f;
 				vb->v2=world.Z;
 #if ZH_VULKAN_WATER
+				if (mappedFlood) {
+					const auto s=m_damField->sample(i,j,pData->height,pData->velocity);
+					vb->u1=s.run;
+					vb->v1=s.lateral;
+					vb->u2=-s.foam;
+					vb->diffuse=m_damField->encodeSlope(vb->diffuse,
+						pData[1].height-pData[-1].height,pData[mx+2].height-pData[-mx-2].height);
+					vb->z+=s.offset;
+					vb->v2+=s.offset;
+				} else if (flow.strength>0) {
+					const float lift=flow.lift(world.X,world.Y,pData->height,cellSizeX);
+					vb->z+=lift;
+					vb->v2+=lift;
+				}
 				if (aircraftGrid) {
 					auto wake=surface.SampleSurface(world.X,world.Y,world.Z);
 					vb->diffuse=WaterAircraftRipple::EncodeMeshHeight(
@@ -6947,7 +7083,13 @@ void WaterRenderObjClass::renderWaterMesh(void)
 	const unsigned oldTextureFactor = DX8Wrapper::Get_DX8_Render_State(D3DRS_TEXTUREFACTOR);	//the foam borrows it
 #if 1
 	m_modernFoamFixedGrid=TRUE;
+#if ZH_MODERN_WATER && ZH_VULKAN_WATER
+	m_drawingFlood=mappedFlood;
+#endif
 	setupFlatWaterShader(FALSE,FALSE,aircraftGrid || overflowJetGrid);
+#if ZH_MODERN_WATER && ZH_VULKAN_WATER
+	m_drawingFlood=FALSE;
+#endif
 	m_modernFoamFixedGrid=FALSE;
 #else 
 	//DX8Wrapper::Set_Shader(ShaderClass::_PresetOpaqueShader);
@@ -7012,6 +7154,9 @@ void WaterRenderObjClass::renderWaterMesh(void)
 	}
 
 	Debug_Statistics::Record_DX8_Polys_And_Vertices(m_numIndices-2,mx*my,ShaderClass::_PresetOpaqueShader);
+#if ZH_MODERN_WATER && ZH_VULKAN_WATER
+	if(mappedFlood && flow.age>0.f) drawDamSpillway(fineFlood);
+#endif
 
 //	DX8Wrapper::Set_DX8_Render_State(D3DRS_FILLMODE,D3DFILL_SOLID);
 

@@ -1,5 +1,6 @@
 #include "test_harness.h"
 #include "Platform/WaterInteractions.h"
+#include "Platform/WaterFlood.h"
 #include "Platform/NavalDestruction.h"
 #include "Platform/FireSmokePolicy.h"
 #include "Vegetation/VegetationEvents.h"
@@ -284,6 +285,223 @@ TEST(water_effect_overrides_and_bounded_history) {
     CHECK(std::any_of(h.pulses.begin(),h.pulses.end(),[](auto p){return p.radius==160;}));
     h.advance(199,2,30);
     CHECK(h.count==0);
+}
+
+TEST(dam_current_tracks_the_upstream_level_and_the_flood_grid_only) {
+    Breach dam{200,300,0,90,35,100};
+    float upper=85.f,lower=3.f;
+    auto levels=[&](float x,float y,float &z) {
+        CHECK(std::abs(x-200)<.001f && std::abs(std::abs(y-300)-35)<.001f);
+        z=y>300 ? upper : lower;
+        return true;
+    };
+    for(float rate:rates) {
+        const auto f=dam.sample(100+int(2*rate),rate,levels);
+        CHECK(f.at.z==upper && f.pool==lower && f.strength==1 && f.age==2 && f.dy<-.99f);
+    }
+    // Same wall placed the other way round, then the reservoir drains.
+    dam.heading=3.14159265f;
+    const Breach saved=dam;
+    upper=75;
+    Frame frame;
+    frame.flow=saved.sample(400,30,levels);
+    CHECK(frame.flow.at.z==75 && frame.flow.dy<-.99f && frame.flow.age==10);
+    float packet[WaterAircraftRipple::Registers][4]={};
+    CHECK(frame.append(packet,0)==0);
+    CHECK(frame.append(packet,0,&lower)==0);
+    CHECK(frame.append(packet,0,&upper)==1 && packet[0][1]==0);
+    CHECK(packet[2][2]==upper && packet[3][1]<-.99f && packet[3][3]==10);
+    CHECK(packet[4][0]==DamRelease && packet[4][1]==90 && packet[4][2]==0);
+    CHECK(frame.append(packet,0,&upper,false,.015625f)==1 && packet[3][3]==9.984375f);
+    CHECK(frame.flow.age==10 && frame.flow.presented(12).age==0);
+    packet[2][0]=42;
+    CHECK(frame.append(packet,1,&lower,true)==2 && packet[2][0]==42);
+    CHECK(packet[7][0]==DamRelease && packet[7][2]==1 && packet[7][3]==lower);
+    CHECK(frame.append(packet,WaterAircraftRipple::MaxEvents,&upper)==WaterAircraftRipple::MaxEvents);
+    lower=upper;
+    CHECK(dam.sample(400,30,levels).strength==0);
+    CHECK(dam.sample(400,30,[](float,float,float &){return false;}).strength==0);
+    CHECK(!dam.valid(99));
+    dam.heading=NAN;
+    CHECK(!dam.valid(400));
+}
+
+TEST(dam_swells_follow_the_flood_and_leave_unraised_cells_alone) {
+    const Breach::Flow f{{10,20,124},1,0,150,3,1};
+    CHECK(f.lift(144,20,0,11)==0 && f.lift(144,20,-1,11)==0);
+    CHECK(f.lift(0,20,37,11)==0 && f.lift(144,940,37,11)==0);
+    CHECK(f.lift(3030,20,37,11)==0 && Breach::Flow{}.lift(144,20,37,11)==0);
+    const float h=f.lift(144,20,37,11);
+    CHECK(std::abs(h)<2 && std::abs(h-f.presented(.02f).lift(144,20,37,11))>.001f);
+    Breach::Flow rotated{{10,20,124},0,1,150,3,1};
+    CHECK(std::abs(h-rotated.lift(10,154,37,11))<.0001f);
+    rotated.age=100;
+    CHECK(std::abs(rotated.lift(10,154,37,11))<1.f);
+}
+
+TEST(dam_spray_follows_the_lake_only_at_the_breach) {
+    Breach::Flow f{{10,20,124},1,0,150,3,1};
+    CHECK(f.sprayLift({-2,68,92})==32);
+    CHECK(f.sprayLift({-2,26,69})==55);
+    CHECK(f.sprayLift({-2,26,128})==0);
+    CHECK(f.spraySource({-2,26,128}));
+    CHECK(!f.spraySource({-2,26,160}));
+    CHECK(f.sprayLift({-2,180,69})==0);
+    CHECK(f.sprayLift({-50,26,69})==0);
+    f.at.z=110;
+    CHECK(f.sprayLift({-2,26,69})==41);
+    f.outlet=true;
+    CHECK(f.sprayLift({-2,26,69})==0);
+    CHECK(!f.spraySource({-2,26,69}));
+}
+
+TEST(flood_course_follows_a_bend_and_the_deeper_side_of_a_straight_guide) {
+    using namespace WaterFlood;
+    const Flow flow{{0,0,110},1,0,50,5,1};
+    Channel path;
+    path.trace(flow,{{0,0},{225,0},{225,250}},38,[](Vec){return 0.f;});
+    const auto first=path.project({100,12}),after=path.project({213,150});
+    CHECK(std::abs(first.run-100)<.1f && std::abs(first.lateral-12)<.1f);
+    CHECK(after.run>370 && after.run<380 && after.tangent.y>.98f);
+    CHECK(std::abs(after.lateral-12)<.1f);
+    path.trace(flow,{},38,[](Vec p){return p.y>0 && p.y<90 ? 0.f : 50.f;});
+    CHECK(path.project({210,0}).lateral< -15);
+    CHECK(std::abs(path.project({0,0}).lateral)<.01f);
+    CHECK(path.nodes.size()<100);
+}
+
+TEST(flood_route_acceleration_preserves_nearest_segment_through_a_hairpin) {
+    using namespace WaterFlood;
+    Channel path;
+    const Flow flow{{0,0,110},1,0,90,4,1};
+    path.trace(flow,{{413,0},{413,137},{-101,137},{-101,400},{210,402}},37,
+               [](Vec p){return 21.f+16.f*std::cos(.019f*p.x+.012f*p.y);});
+    CHECK(path.reaches.size()>4);
+    auto linear=path;
+    linear.reaches={{{-2000,-2000},{2000,2000},1,linear.nodes.size()}};
+    for(int y=-59;y<=437;y+=13) for(int x=-208;x<=547;x+=17) {
+        const Vec p{float(x),float(y)};
+        const auto a=path.project(p),b=linear.project(p);
+        CHECK(a.run==b.run && a.lateral==b.lateral);
+        CHECK(std::abs(a.tangent.norm2()-1)<.001f);
+    }
+}
+
+TEST(flood_opens_from_the_wall_before_spreading_to_the_sides) {
+    using namespace WaterFlood;
+    const Grid grid{61,81,{-300,0},{1,0},10,3};
+    Flow flow{{0,0,120},0,1,150,1.3f,1};
+    Field field;
+    int probes=0;
+    auto ground=[&](Vec){++probes;return 0.f;};
+    auto peak=[](int,int){return 70.f;};
+    CHECK(field.update(grid,flow,0,false,peak,ground,false));
+    CHECK(probes==0 && field.sample(30,8,0).offset==0);
+    CHECK(field.fall(0,0,peak).z>=120.f);
+    CHECK(field.update(grid,flow,37,false,peak,ground));
+    const int first=probes;
+    CHECK(first>grid.w*grid.h);
+    const auto middle=field.sample(30,8,70,4),side=field.sample(12,8,70,4);
+    CHECK(middle.offset> -13 && side.offset< -46);
+    flow.age=6;
+    CHECK(field.update(grid,flow,37,false,peak,ground));
+    CHECK(probes==first && field.sample(12,8,70,4).offset>side.offset);
+    flow.age=3600;
+    CHECK(field.update(grid,flow,37,false,peak,ground));
+    CHECK(probes==first && std::abs(field.sample(30,8,37).offset)<2);
+}
+
+TEST(flood_foam_advects_fades_and_stops_at_dry_ground) {
+    WaterFlood::Transport foam;
+    foam.resize(9,3);
+    for(auto &c:foam.cells) c={{12,0},0,1};
+    foam.cells[10].source=1;
+    foam.advance(0);
+    foam.advance(.09f);
+    CHECK(foam.density[10]==1 && foam.density[11]==0);
+    foam.cells[10].source=0;
+    foam.advance(.17f);
+    CHECK(foam.density[10]==0 && foam.density[11]>.9f && foam.density[11]<1);
+    CHECK(foam.sample(2,1,2.5f/12.f)>.4f && foam.sample(2,1,2.5f/12.f)<.5f);
+    foam.cells[12].wet=0;
+    foam.advance(.34f);
+    CHECK(foam.density[12]==0 && foam.density[13]==0);
+    foam.cells[10].source=1;
+    foam.advance(7200);
+    CHECK(foam.density[10]==1 && foam.density[11]>.9f && foam.density[13]==0);
+    foam.advance(0);
+    CHECK(foam.density[10]==0 && foam.density[11]==0);
+}
+
+TEST(flood_render_copy_tapers_exposed_banks_and_reconstructs_a_settled_pool) {
+    using namespace WaterFlood;
+    Grid g{21,41,{100,0},{0,1},10,3};
+    Flow flow{{100,100,120},-1,0,110,60,1};
+    const auto wet=[](int,int){return 37.f;};
+    const auto bed=[](Vec){return 6.f;};
+    const Vec point=g.world(3,14);
+    CHECK(point.x== -40 && point.y==30);
+    CHECK(g.local(point).x==3 && g.local(point).y==14);
+    Field field;
+    CHECK(field.update(g,flow,37,true,wet,bed));
+    CHECK(field.encodeSlope(0x00123456,0,0)==0x80803456u);
+    CHECK(field.encodeSlope(0x00123456,20,-20)==0xbfbf3456u);
+    const auto core=field.sample(10,8,37);
+    CHECK(core.foam>.15f && core.foam<=1 && std::abs(core.offset)<3);
+    CHECK(field.sample(0,8,37).offset< -33 && field.sample(20,8,37).offset< -33);
+    CHECK(field.sample(1,8,37).offset>field.sample(0,8,37).offset);
+    CHECK(field.sample(10,8,0).offset==0 && field.sample(10,8,0).foam==0);
+    const auto lip=field.fall(0,0,wet),landing=field.fall(0,1,wet);
+    CHECK(lip.z>=120 && landing.z<40 && landing.z>35 && lip.xy.x>landing.xy.x);
+    CHECK(field.fall(0,1,[](int,int){return 51.f;}).z>landing.z+13.9f);
+    Field reload;
+    CHECK(reload.update(g,flow,37,true,wet,bed));
+    CHECK(reload.sample(10,8,37).foam==core.foam && reload.sample(10,8,37).offset==core.offset);
+    flow.age+=.035f;
+    CHECK(field.update(g,flow,37,false,wet,bed));
+    CHECK(field.sample(10,8,37).offset!=core.offset);
+    flow.outlet=true;
+    CHECK(!field.update(g,flow,37,true,wet,bed));
+    flow.outlet=false;
+    g.cell=0;
+    CHECK(!field.update(g,flow,37,true,wet,bed));
+}
+
+TEST(dam_spillway_stays_local_to_the_outlet_before_the_break) {
+    Frame f;
+    f.flow={{210,300,3},0,-1,75,7,1,true};
+    float packet[WaterAircraftRipple::Registers][4]={};
+    const float top=124,base=3;
+    CHECK(f.append(packet,0,&top)==0 && f.append(packet,0,&top,true)==0);
+    CHECK(f.append(packet,0,&base,true)==1 && packet[0][1]==0);
+    CHECK(packet[2][3]==210 && packet[3][1]==-1 && packet[4][2]==-1);
+    CHECK(f.flow.lift(200,190,20,11)==0);
+}
+
+TEST(falling_debris_emits_one_surface_wave_per_splash_without_blast_silt) {
+    History h;
+    h.advance(100,0,30);
+    Pulse p{{110,100,8},46,100,Debris,false,true};
+    CHECK(h.add(p,30) && h.add(p,30) && h.count==1);
+    CHECK(h.add({p.at,28,100,Pressure},30) && h.count==2);
+    p.at.x+=42;
+    CHECK(h.add(p,30) && h.count==3);
+    const float single=h.visualStrength(0,30);
+    h.advance(130,0,30);
+    CHECK(h.count==3 && h.visualStrength(0,30)<single && h.pulses[0].emitted);
+    Frame f;
+    for(unsigned i:{0u,2u})
+        f.add({h.pulses[i].at,p.reach(),h.visualStrength(i,30),1,p.lifetime(),Debris});
+    f.prepareCrests();
+    CHECK(f.crestCount==2 && f.intersects(8,110,100,152,100));
+    float packet[WaterAircraftRipple::Registers][4]={};
+    CHECK(f.append(packet,0)==2 && packet[0][1]==0);
+    CHECK(packet[4][0]==Debris && packet[7][0]==Debris);
+    CHECK(packet[3][0]==f.crests[0].front && packet[3][1]==f.crests[0].width);
+    CHECK(f.append(packet,0,nullptr,false,.015625f)==2);
+    CHECK(packet[3][3]==.984375f && packet[3][0]<f.crests[0].front && f.events[0].seconds==1);
+    h.advance(100+int(std::ceil(30*p.lifetime())),0,30);
+    CHECK(!h.count);
 }
 
 TEST(pressure_lifts_the_water_and_preserves_aircraft_payload) {

@@ -88,7 +88,9 @@
 class Drawable;
 class MeshModelClass;
 class W3DWaterPathScene;
+namespace WaterFlood { class Field; }
 
+#include <memory>
 #include <vector>
 
 #define INVALID_WATER_HEIGHT 0.0f	///water height guaranteed to be below all terrain.
@@ -500,6 +502,11 @@ protected:
 	const void *m_modernHeightMap = NULL, *m_modernHeightData = NULL;
 	Real m_modernOpticalLevel = 0.0f;
 	Bool m_modernFoamFixedGrid=FALSE,m_modernFoamPlanar=TRUE;
+#if ZH_VULKAN_WATER
+	std::unique_ptr<WaterFlood::Field> m_damField;
+	Bool m_drawingFlood=FALSE;
+	void drawDamSpillway(Bool fine);
+#endif
 	struct ModernOpticalTexture {
 		Real level; TextureClass *texture;
 		TextureClass *waveCage=NULL;

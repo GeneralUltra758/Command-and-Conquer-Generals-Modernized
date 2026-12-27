@@ -9,10 +9,12 @@
 namespace WaterInteractions {
 enum Kind : unsigned char {
     // 0..2 are the existing rotor, jet and aircraft impact packet kinds.
-    Pressure=3, Heat, Poison, Beta, Gamma, Radiation, Disabled, Wreck, SubmergedWreck
+    Pressure=3, Heat, Poison, Beta, Gamma, Radiation, Disabled, Wreck, SubmergedWreck,
+    Debris, DamRelease
 };
 
 struct Point { float x=0, y=0, z=0; };
+inline bool travels(Kind kind) { return kind==Pressure || kind==Debris; }
 struct Pulse {
     Point at;
     float radius=0;
@@ -22,19 +24,20 @@ struct Pulse {
     bool emitted=false;
 
     bool valid() const {
-        return (kind==Pressure || kind==Heat || kind==Disabled) && start>=0 &&
+        return (travels(kind) || kind==Heat || kind==Disabled) && start>=0 &&
                std::isfinite(at.x) && std::isfinite(at.y) && std::isfinite(at.z) &&
                radius>0 && radius<=300;
     }
     float lifetime() const {
         if(kind==Disabled) return .30f;
         if(kind==Heat) return .85f;
+        if(kind==Debris) return 5.8f;
         // A heavy shell's outgoing wave must outlast the spray, including
         // when several rounds arrive within a single game second.
         return std::clamp(1.7f+.017f*radius+std::clamp((radius-12.f)*.033f,0.f,1.55f),1.8f,6.f);
     }
     float reach() const {
-        return kind==Pressure ? (std::min)(375.f,19.f+1.85f*radius+std::clamp((radius-12.f)*.95f,0.f,68.f)) :
+        return travels(kind) ? (std::min)(375.f,19.f+1.85f*radius+std::clamp((radius-12.f)*.95f,0.f,68.f)) :
                                std::clamp(radius*1.35f,12.f,65.f);
     }
 };
@@ -67,9 +70,9 @@ struct History {
         const auto &p=pulses[index];
         const float base=std::clamp(.45f+.012f*p.radius,.45f,1.6f);
         float crowd=0;
-        if(p.kind==Pressure) for(unsigned i=0;i<count;++i) {
+        if(travels(p.kind)) for(unsigned i=0;i<count;++i) {
             const auto &q=pulses[i];
-            if(i==index || q.kind!=Pressure || std::abs(q.at.z-p.at.z)>2.f) continue;
+            if(i==index || q.kind!=p.kind || std::abs(q.at.z-p.at.z)>2.f) continue;
             const float distance=distance2(p.at,q.at);
             const float span=.65f*(p.reach()+q.reach());
             if(distance>=span*span) continue;
@@ -86,6 +89,13 @@ struct History {
         if(!p.valid() || p.start!=tick) return false;
         for(unsigned i=0;i<count;++i) {
             auto &old=pulses[i];
+            // A splash can coincide with a real explosion. It only replaces
+            // the two flat wave particles at the same water contact.
+            if(p.kind==Debris || old.kind==Debris) {
+                if(old.kind==p.kind && old.start==tick && distance2(p.at,old.at)<.01f &&
+                   std::abs(p.at.z-old.at.z)<.1f) return true;
+                continue;
+            }
             const float separation=old.kind==Heat && p.kind==Heat ? 9.f : 4.f;
             if(tick-old.start>.28f*fps || distance2(p.at,old.at)>separation*separation ||
                std::abs(p.at.z-old.at.z)>2.f) continue;
@@ -105,6 +115,78 @@ struct History {
             pulses[victim]=p;
         } else pulses[count++]=p;
         return true;
+    }
+};
+
+// DamDie releases the map's single deformable water grid. Sample both sides
+// of the wall, so a reversed model still draws water towards the lower side.
+struct Breach {
+    float x=0,y=0,heading=0,halfWidth=0,probe=0;
+    int start=-1;
+
+    bool valid(int now) const {
+        return start>=0 && start<=now && std::abs(x)<=1.e6f && std::abs(y)<=1.e6f &&
+               std::abs(heading)<=100.f && halfWidth>=12.f && halfWidth<=500.f &&
+               probe>=8.f && probe<=500.f;
+    }
+
+    struct Flow {
+        Point at;
+        float dx=0,dy=0,halfWidth=0,age=0,strength=0;
+        bool outlet=false;
+        float pool=0; // sampled lower level, rebuilt each tick, never serialized
+        Flow presented(float delay) const {
+            Flow f=*this;
+            f.age=(std::max)(0.f,age-delay);
+            return f;
+        }
+
+        // The rubble's spray bones are at different heights below the lake.
+        // Start each stream at the moving lip, then let its drops rejoin
+        // the original trajectory on the way down to the pool.
+        bool spraySource(const Point &source) const {
+            if(!(strength>0) || outlet) return false;
+            const float x=source.x-at.x,y=source.y-at.y;
+            if(std::abs(x*dx+y*dy)>.3f*halfWidth || std::abs(y*dx-x*dy)>.7f*halfWidth) return false;
+            const float gap=at.z-source.z;
+            return gap>-.12f*halfWidth && gap<halfWidth*.8f;
+        }
+        float sprayLift(const Point &source) const {
+            if(!spraySource(source)) return 0;
+            return (std::max)(0.f,at.z-source.z)*strength*std::clamp(age*2.f,0.f,1.f);
+        }
+
+        // Long, crossing swells on the *draw copy* of a flooded cell. Leave
+        // untouched cells and the arriving front to the authored wave guide.
+        // Limit frequency for coarse grids and motion near the waterline.
+        float lift(float x,float y,float rise,float spacing) const {
+            if(!(rise>1.f) || !(strength>0) || outlet) return 0;
+            x-=at.x; y-=at.y;
+            const float run=x*dx+y*dy,across=y*dx-x*dy;
+            if(run<=0) return 0;
+            const float lane=std::abs(across)/(halfWidth+.53f*run);
+            const float envelope=std::clamp((1.36f-lane)*1.2f,0.f,1.f)*
+                std::clamp(4.f-run/(5.f*halfWidth),0.f,1.f);
+            if(envelope<=0) return 0;
+            const float path=run-std::clamp(.43f*halfWidth,24.f,72.f)*age;
+            const float scale=1.f/(std::max)(11.f,spacing);
+            const float action=std::clamp(1.35f-age*.018f,.48f,1.f);
+            const float amplitude=strength*envelope*action*std::clamp((rise-1.f)/12.f,0.f,1.f);
+            return amplitude*(1.15f*std::sin((.75f*path+.31f*across)*scale)+
+                .76f*std::sin((1.08f*path-.67f*across)*scale+age*.8f));
+        }
+    };
+    template <class WaterLevel>
+    Flow sample(int now,float rate,WaterLevel level) const {
+        if(!valid(now) || !(rate>0)) return {};
+        float dx=-std::sin(heading),dy=std::cos(heading);
+        float a,b;
+        if(!level(x-dx*probe,y-dy*probe,a) || !level(x+dx*probe,y+dy*probe,b)) return {};
+        const float drop=std::abs(a-b);
+        if(!(drop>2.f)) return {};
+        if(a<b) { dx=-dx; dy=-dy; }
+        return {{x,y,(std::max)(a,b)},dx,dy,halfWidth,(now-start)/rate,
+                (std::min)(1.f,(drop-2.f)/(.28f*halfWidth)),false,(std::min)(a,b)};
     }
 };
 
@@ -133,6 +215,7 @@ struct Event {
 struct Frame {
     std::array<Event,2*WaterAircraftRipple::MaxEvents> events{};
     unsigned count=0;
+    Breach::Flow flow;
     // These rotations are applied to the displayed model only. The object
     // and its collision, pathfinding and saved transform remain untouched.
     struct List { unsigned id; float roll,pitch,drop; };
@@ -167,7 +250,7 @@ struct Frame {
         crestCount=0;
         for(unsigned i=0;i<count && crestCount<crests.size();++i) {
             const auto &e=events[i];
-            if(e.kind!=Pressure || e.radius<42.f || !(e.duration>0)) continue;
+            if(!travels(e.kind) || e.radius<42.f || !(e.duration>0)) continue;
             const float t=e.progress();
             const float amplitude=(std::min)(1.8f,e.strength*e.radius*.013f)*(1.f-t*t);
             crests[crestCount++]={e.at,e.front(),e.width(),amplitude};
@@ -220,7 +303,8 @@ struct Frame {
         while(i && score(e)>score(events[i-1])) { events[i]=events[i-1]; --i; }
         events[i]=e;
     }
-    unsigned append(float (&packet)[WaterAircraftRipple::Registers][4],unsigned used) const {
+    unsigned append(float (&packet)[WaterAircraftRipple::Registers][4],unsigned used,
+                    const float *level=nullptr,bool grid=false,float delay=0) const {
         using namespace WaterAircraftRipple;
         // Header 0.yzw bounds the disturbed bed (half extent, centre).
         // Exclude aircraft and the much wider outgoing surface waves.
@@ -239,17 +323,31 @@ struct Frame {
                 const float lo=p[k]-e.radius,hi=p[k]+e.radius;
                 packet[1][k]=used ? (std::min)(packet[1][k],lo) : lo;
                 packet[1][k+2]=used ? (std::max)(packet[1][k+2],hi) : hi;
-                if(e.kind==Wreck || e.kind==SubmergedWreck) continue;
+                if(e.kind>=Wreck) continue;
                 bedLo[k]=!haveBed ? p[k]-bed : (std::min)(bedLo[k],p[k]-bed);
                 bedHi[k]=!haveBed ? p[k]+bed : (std::max)(bedHi[k],p[k]+bed);
             }
-            if(e.kind!=Wreck && e.kind!=SubmergedWreck) haveBed=true;
+            if(e.kind<Wreck) haveBed=true;
         };
+        // Only the impounded surface and the actual flood grid receive flow.
+        // The latter carries its rest elevation so the shader can follow the
+        // moving crest instead of predicting where a wave guide will travel.
+        if(flow.strength>0 && level && ((grid && !flow.outlet) || std::abs(*level-flow.at.z)<.5f)) {
+            const unsigned j=HeaderRegisters+EventRegisters*used;
+            float *a=packet[j],*b=packet[j+1],*c=packet[j+2];
+            const float reach=flow.halfWidth*(flow.outlet ? 2.8f : grid ? 20.f : 9.f);
+            a[0]=flow.at.x; a[1]=flow.at.y; a[2]=flow.at.z; a[3]=reach;
+            b[0]=flow.dx; b[1]=flow.dy; b[2]=flow.strength; b[3]=flow.presented(delay).age;
+            c[0]=DamRelease; c[1]=flow.halfWidth; c[2]=flow.outlet ? -1.f : grid ? 1.f : 0.f; c[3]=*level;
+            expand({flow.at,reach,flow.strength,flow.age,0,DamRelease});
+            ++used;
+        }
         // Keep the existing packet and single-impact layout. If a salvo
         // overflows, two pressure fronts can share one level and one row
         // triplet. Pair only our own events, never an aircraft or a field.
         for(unsigned i=0;i<count;++i) {
-            const Event &e=events[i];
+            Event e=events[i];
+            if(e.kind==Debris) e.seconds=(std::max)(0.f,e.seconds-delay);
             if(e.kind==Pressure && count-i>MaxEvents-used) {
                 // Pack before the slots fill so weaker fields and jets can
                 // still render alongside a barrage. c.w identifies a pair.
@@ -272,8 +370,8 @@ struct Frame {
             const unsigned j=HeaderRegisters+EventRegisters*used;
             float *a=packet[j],*b=packet[j+1],*c=packet[j+2];
             a[0]=e.at.x; a[1]=e.at.y; a[2]=e.at.z; a[3]=e.radius;
-            b[0]=e.kind==Pressure ? e.front() : 0.f;
-            b[1]=e.kind==Pressure ? e.width() : 0.f;
+            b[0]=travels(e.kind) ? e.front() : 0.f;
+            b[1]=travels(e.kind) ? e.width() : 0.f;
             b[2]=e.strength; b[3]=e.seconds;
             c[0]=float(e.kind); c[1]=e.duration; c[2]=c[3]=0;
             if(e.kind==Wreck || e.kind==SubmergedWreck) {

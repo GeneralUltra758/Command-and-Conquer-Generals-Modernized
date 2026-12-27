@@ -737,6 +737,7 @@ public:
 		// or FX list that uses it. Leave custom particle systems alone.
 		nugget->m_landParticle = nugget->isDryGroundVisual() ||
 			nugget->m_name == "ArtilleryBarrageDebris" || nugget->m_name == "ArtilleryBarrageShockwave";
+		nugget->m_wreckWave = nugget->m_name == "TrainWreckExplosionWave" || nugget->m_name == "TrainWreckSplashWave";
 		((FXList*)instance)->addFXNugget(nugget);
 	}
 
@@ -744,6 +745,9 @@ protected:
 
 	void reallyDoFX(const Coord3D *primary, const Matrix3D* mtx, ObjectID thingToAttachTo, Real overrideRadius, const Coord2D *footprint = NULL ) const
 	{
+		// Prefer a travelling wave at each splash bone. Keep the vertical
+		// spray and fall back to the authored decals away from water.
+		if (m_wreckWave && !theAircraftCrashFX && WaterInteractions::debrisSplash(*primary)) return;
 		// Only replace dirt at the point of contact. The light, sound,
 		// projectile and any effects on a bridge deck still play.
 		if (m_landParticle && !theAircraftCrashFX && WaterInteractions::enabled() && TheTerrainLogic) {
@@ -866,6 +870,7 @@ private:
 	Bool						m_atTarget;
 	Bool						m_ricochet;
 	Bool						m_landParticle = FALSE;
+	Bool						m_wreckWave = FALSE;
 };  
 EMPTY_DTOR(ParticleSystemFXNugget)
 

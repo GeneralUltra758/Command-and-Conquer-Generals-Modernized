@@ -19,11 +19,14 @@ WaterFoamParticlePolicy::Vessel vesselRole(const Object &object);
 unsigned takeWreckEmitterAge(unsigned drawable);
 void resumeWreckEmitter(ParticleSystem &system,unsigned age);
 
-// Logic entry points copy the ship's dimensions and defer all client work.
+// Logic entry points copy the object's dimensions and defer all client work.
+void damBreak(const Object &dam,bool fromSave=false);
 void vesselDeath(const Object &ship);
 void vesselWreck(const Object &parent,const Object &wreck);
 
 // Call only at the client read barrier or in an after-tick callback.
+bool damOutlet(ParticleSystem &system,const Coord3D &at,float level);
+bool debrisSplash(const Coord3D &at);
 void hit(const Coord3D &at,const VegetationEffects::Hit &hit,bool fallback=false);
 void advanceUndrawnTick();
 void beginFields(int now);
