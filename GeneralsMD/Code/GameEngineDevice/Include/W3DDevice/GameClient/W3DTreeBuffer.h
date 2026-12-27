@@ -64,6 +64,7 @@
 #include "Common/GameType.h"
 #include "Common/AsciiString.h"
 #include "Common/GlobalData.h"
+#include "W3DDevice/GameClient/FloodPhysics.h"
 #include "GameLogic/ScriptEngine.h"
 #include <vector>
 #if defined(ZH_RENDERER_SDL_GPU)
@@ -134,6 +135,7 @@ typedef struct {
 	Int			nextInPartition;
 
 	Int			swayType;					///< Which sway array entry we are using.
+	FloodPhysics::TreeState flood;	///< visual pose only, never fed to the tree partition
 	Bool hasWaterForDraw;			///< Client-only water snapshot; not saved or used by simulation.
 	Real waterHeightForDraw;
 
@@ -247,6 +249,9 @@ public:
 	void captureReactions(veg::Motion &motion) const;
 	bool hasReactions() const { return m_animatingReactions; }
 	void reactToVegetation(veg::Battlefield *field, const veg::Motion *resume);
+#endif
+#if ZH_VULKAN_WATER
+	void stepFloodTrees(const FloodPhysics::Surface &water, bool rebind=false);
 #endif
 	void stepTrees(void);	///< the toppling and pushed trees, once a logic frame, at the render's sync point
 	Int drawModelShadowCasters(RenderInfoClass &sunInfo, const SunShadowCasterCull &cull); ///< the object trees drawn into the sun's map

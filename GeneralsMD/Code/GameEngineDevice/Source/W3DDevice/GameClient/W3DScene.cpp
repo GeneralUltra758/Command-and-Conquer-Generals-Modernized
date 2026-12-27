@@ -60,6 +60,7 @@
 #include "GameClient/View.h"
 #include "W3DDevice/GameClient/HeightMap.h"
 #include "W3DDevice/GameClient/W3DScene.h"
+#include "W3DDevice/GameClient/FloodPhysics.h"
 #include "W3DDevice/GameClient/W3DWater.h"
 #include "W3DDevice/GameClient/TerrainTex.h"
 #include "W3DDevice/GameClient/W3DInGameUI.h"
@@ -744,6 +745,7 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 	const bool replaceClouds = mod.replaceCloudOverlays(
 		!TheGlobalData->m_classicGraphics && CloudMapTerrainTextureClass::tilesPerRepeat() > 1);
 	const auto replacedOverlay = [=,&mod](RenderObjClass *model) {
+		if (FloodPhysics::replaces(model)) return true;
 		if (modernWater && mod.water != Mods::WaterRendering::Preserve &&
 			TheWaterRenderObj->replacesFordReflection(model)) return true;
 		if (replaceClouds && Mods::isReduxCloudOverlay(model->Get_Name())) return true;

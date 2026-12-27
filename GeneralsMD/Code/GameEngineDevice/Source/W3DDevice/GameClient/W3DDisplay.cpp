@@ -2794,6 +2794,10 @@ static void takeReadsForRender( Bool renders )
 		TheWaterRenderObj->takeReadsForRender();
 #endif
 	static_cast<W3DParticleSystemManager *>( TheParticleSystemManager )->takeReadsForRender();
+#if ZH_VULKAN_WATER
+	// The particle pass has published the breach and the current observer.
+	if (TheWaterRenderObj) TheWaterRenderObj->prepareFloodForRender();
+#endif
 }
 
 CinematicAnimationClockMode CinematicCameraModeForClientUpdate()

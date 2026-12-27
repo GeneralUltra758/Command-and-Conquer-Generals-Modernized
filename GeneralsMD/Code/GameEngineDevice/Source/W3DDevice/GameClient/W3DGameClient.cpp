@@ -71,6 +71,7 @@
 #include "W3DDevice/GameClient/W3DGrassBuffer.h"
 #include "W3DDevice/GameClient/GroundMarks.h"
 #include "W3DDevice/GameClient/StructureCollapse.h"
+#include "W3DDevice/GameClient/FloodPhysics.h"
 #include "W3DDevice/GameClient/Module/W3DFractureDraw.h"
 #include "W3DDevice/GameClient/Module/W3DModelDraw.h"
 #include "W3DDevice/GameClient/HeightMap.h"
@@ -93,7 +94,7 @@ W3DGameClient::W3DGameClient()
 //-------------------------------------------------------------------------------------------------
 W3DGameClient::~W3DGameClient()
 {
-
+	FloodPhysics::clear();
 }  // end ~W3DGameClient
 
 //-------------------------------------------------------------------------------------------------
@@ -131,6 +132,7 @@ void W3DGameClient::update( void )
 void W3DGameClient::reset( void )
 {
 
+	FloodPhysics::clear();
 	StructureCollapse::clear();
 
 	// call base class

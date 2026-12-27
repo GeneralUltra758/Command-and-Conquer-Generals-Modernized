@@ -264,6 +264,7 @@ public:
 	Bool m_useHardwareRayTracing; // Global opt-in, validated on the current Vulkan GPU before enabling
 #endif
 	Bool m_waterReflectionEnabled; // "WaterReflectionEnabled": scene reflections on/off; remembers the selected mode
+	Bool m_floodPhysics; // "FloodPhysics": visual drift in dam floods
 	Bool m_waterShoreWaveTurning; // "WaterShoreWaveTurning": waves turn toward the shore
 	Bool m_waterWaveFiltering; // "WaterWaveFiltering": filter distant waves and sun glints
 	Int m_waterShadingResolution;	// Modern water shading per axis: 0 = Full, 1 = Half, 2 = Quarter

@@ -161,6 +161,9 @@ public:
 	void update(void); ///< update phase of the water
 #if ZH_MODERN_WATER
 	void takeReadsForRender(void);
+#if ZH_VULKAN_WATER
+	void prepareFloodForRender();
+#endif
 	void applyVesselBuoyancy();
 	void restoreVesselTransforms();
 #endif
@@ -504,7 +507,7 @@ protected:
 	Bool m_modernFoamFixedGrid=FALSE,m_modernFoamPlanar=TRUE;
 #if ZH_VULKAN_WATER
 	std::unique_ptr<WaterFlood::Field> m_damField;
-	Bool m_drawingFlood=FALSE;
+	Bool m_drawingFlood=FALSE, m_mappedFlood=FALSE;
 	void drawDamSpillway(Bool fine);
 #endif
 	struct ModernOpticalTexture {

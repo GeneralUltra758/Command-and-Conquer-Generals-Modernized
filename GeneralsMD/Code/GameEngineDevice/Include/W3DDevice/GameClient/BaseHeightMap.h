@@ -224,6 +224,7 @@ public:
 	void removeAllTrees(void);
 	void removeTree(DrawableID id);
 	Bool updateTreePosition(DrawableID id, Coord3D location, Real angle);
+	W3DTreeBuffer *treeBuffer() const { return m_treeBuffer; }
 	void stepTrees(void);	///< W3DTreeBuffer::stepTrees, at the render's sync point
 	void takeWaypointsForRender(void);	///< W3DWaypointBuffer::takeReadsForRender, at the render's sync point
 	void takePropShroudForRender(void);	///< W3DPropBuffer::takeShroudForRender, at the render's sync point

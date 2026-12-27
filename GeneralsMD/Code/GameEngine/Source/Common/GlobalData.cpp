@@ -721,6 +721,7 @@ GlobalData::GlobalData()
 #endif
 	m_waterReflection = 2;		// Hybrid once Modern is explicitly selected
 	m_waterReflectionEnabled = TRUE;
+	m_floodPhysics = FALSE;
 	m_waterShoreWaveTurning = TRUE; // Preserve the existing Modern water appearance.
 	m_waterWaveFiltering = TRUE;
 	m_waterShadingResolution = 0;

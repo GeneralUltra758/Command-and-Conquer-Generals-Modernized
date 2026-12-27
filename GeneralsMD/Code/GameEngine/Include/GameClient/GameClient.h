@@ -154,6 +154,8 @@ public:
 	/// Renderer capability and map brightness for directional aircraft splashes in either water style.
 	virtual Bool getAircraftWaterSplashLighting(const Coord3D *, Real &) const { return FALSE; }
 	virtual void splashInWater(const Coord3D *pos, Real radius) {}							///< the Water Splashes option: a blast or a body came down here, nothing logic reads
+	/// The wave has already applied damage. Only the renderer may move the debris.
+	virtual void floodedDrawable(Drawable *draw, const Coord3D &at, Real heading) {}
 	virtual void structureCollapsing(Drawable *draw, Real height) {}	///< the Collapse option: this drawable's model as it stands is the building's last, nothing logic reads
 
 	virtual Bool loadMap( AsciiString mapName );  ///< load a map into our scene

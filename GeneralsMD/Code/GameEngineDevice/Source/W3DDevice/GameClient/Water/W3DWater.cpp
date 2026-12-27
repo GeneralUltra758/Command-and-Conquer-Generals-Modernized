@@ -47,6 +47,7 @@
 #if ZH_VULKAN_WATER
 #include "Common/OptionsCatalog.h"
 #include "Platform/WaterFlood.h"
+#include "W3DDevice/GameClient/FloodPhysics.h"
 #include "Platform/RenderTiming.h"
 #endif
 #include "Platform/WaterAircraftRipple.h"
@@ -4711,6 +4712,7 @@ void WaterRenderObjClass::reset( void )
 {
 #if ZH_VULKAN_WATER
 	m_damField.reset();
+	m_mappedFlood=FALSE;
 	m_riverWakes.Clear();
 	invalidateWaterPathCapture();
 	m_waterPathCadence = {};
@@ -6836,6 +6838,39 @@ void WaterRenderObjClass::drawDamSpillway(Bool fine)
 /** Renders (draws) the water surface mesh geometry.
 	*	This is a work-in-progress!  Do not use this code! */
 //-------------------------------------------------------------------------------------------------
+#if ZH_VULKAN_WATER
+// Prepare the existing foam transport once at the client read barrier. This
+// makes the same current available to scenery, even outside the camera, and
+// keeps scene changes out of the render that overlaps the next logic tick.
+void WaterRenderObjClass::prepareFloodForRender()
+{
+	m_mappedFlood=FALSE;
+	if(m_damField && m_drawnMotionEnabled && !m_drawnMesh.empty() && m_useModernWater &&
+	   m_trapezoidWaterPixelShader && m_drawnTransform.Get_Z_Vector().Z>.999f &&
+	   TheTerrainRenderObject && TheTerrainRenderObject->getMap()) {
+		const auto flow=WaterInteractions::published().flow.presented(waterPictureDelay());
+		const int mx=m_drawnCellsX+1, my=m_drawnCellsY+1;
+		const Vector3 origin=m_drawnTransform.Get_Translation(),axis=m_drawnTransform.Get_X_Vector();
+		const WaterFlood::Grid grid{mx,my,{origin.X,origin.Y},{axis.X,axis.Y},m_drawnCellSize,origin.Z};
+		WorldHeightMap *map=TheTerrainRenderObject->getMap();
+		Real preferred=0;
+		bool raised=m_drawnPushed;
+		for(const auto &v:m_drawnMesh) {
+			raised=raised || v.height>.05f;
+			if(v.preferredHeight) {preferred=v.preferredHeight;raised=true;break;}
+		}
+		const bool fineFlood=TheGlobalData->m_graphicsQuality>=TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA];
+		m_mappedFlood=m_damField->update(grid,flow,preferred,fineFlood,
+			[&](int x,int y){return m_drawnMesh[(y+1)*(mx+2)+1+x].height;},
+			[&](WaterFlood::Vec p){return -WaterTerrainDepth(map,p.x,p.y,0.f);},raised);
+	}
+	if(TheTerrainRenderObject) {
+		FloodPhysics::step({m_mappedFlood?m_damField.get():nullptr,m_drawnMesh.data()},
+			TheTerrainRenderObject->treeBuffer());
+	}
+}
+#endif
+
 void WaterRenderObjClass::renderWaterMesh(void)
 {
 
@@ -6863,24 +6898,8 @@ void WaterRenderObjClass::renderWaterMesh(void)
 	AircraftWaterSurface::FoamField::JetReceiver overflowJetReceiver;
 #if ZH_MODERN_WATER && ZH_VULKAN_WATER
 	const auto flow=WaterInteractions::published().flow.presented(waterPictureDelay());
-	Bool mappedFlood=FALSE;
-	Bool fineFlood=FALSE;
-	if(m_damField && m_useModernWater && m_trapezoidWaterPixelShader && Transform.Get_Z_Vector().Z>.999f &&
-	   TheTerrainRenderObject && TheTerrainRenderObject->getMap()) {
-		const Vector3 origin=Transform.Get_Translation(),axis=Transform.Get_X_Vector();
-		const WaterFlood::Grid grid{mx,my,{origin.X,origin.Y},{axis.X,axis.Y},cellSizeX,origin.Z};
-		WorldHeightMap *map=TheTerrainRenderObject->getMap();
-		Real preferred=0;
-		bool raised=m_drawnPushed;
-		for(const auto &v:m_drawnMesh) {
-			raised=raised || v.height>.05f;
-			if(v.preferredHeight) {preferred=v.preferredHeight;raised=true;break;}
-		}
-		fineFlood=TheGlobalData->m_graphicsQuality>=TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA];
-		mappedFlood=m_damField->update(grid,flow,preferred,fineFlood,
-			[&](int x,int y){return meshData[(y+1)*(mx+2)+1+x].height;},
-			[&](WaterFlood::Vec p){return -WaterTerrainDepth(map,p.x,p.y,0.f);},raised);
-	}
+	const Bool mappedFlood=m_mappedFlood && m_damField && m_useModernWater;
+	const Bool fineFlood=TheGlobalData->m_graphicsQuality>=TheGraphicsQualityAnchors[STATIC_GAME_LOD_ULTRA];
 	const auto &surface=AircraftEffects_waterSurface();
 	if (m_useModernWater && m_trapezoidWaterPixelShader && surface.count && Transform.Get_Z_Vector().Z>.99f) {
 		// The grid transform rotates around Z. Its simulation owns the base

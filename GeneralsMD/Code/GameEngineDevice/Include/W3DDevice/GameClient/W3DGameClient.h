@@ -101,6 +101,7 @@ public:
 	virtual void structureFell(const Coord3D *pos, Real radius);
 	virtual Bool getAircraftWaterSplashLighting(const Coord3D *pos, Real &brightness) const;
 	virtual void splashInWater(const Coord3D *pos, Real radius);
+	void floodedDrawable(Drawable *draw, const Coord3D &at, Real heading) override;
 	virtual void structureCollapsing(Drawable *draw, Real height);
 	virtual void createRayEffectByTemplate( const Coord3D *start, const Coord3D *end, const ThingTemplate* tmpl );  ///< create effect needing start and end location
 	//virtual Bool getBonePos(Drawable *draw, AsciiString boneName, Coord3D* pos, Matrix3D* transform) const;

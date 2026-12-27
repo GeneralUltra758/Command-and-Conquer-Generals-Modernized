@@ -21,6 +21,7 @@ void resumeWreckEmitter(ParticleSystem &system,unsigned age);
 
 // Logic entry points copy the object's dimensions and defer all client work.
 void damBreak(const Object &dam,bool fromSave=false);
+void flooded(const Object &object);
 void vesselDeath(const Object &ship);
 void vesselWreck(const Object &parent,const Object &wreck);
 

@@ -7,6 +7,7 @@
 #include "Common/ThingTemplate.h"
 #include "Common/Xfer.h"
 #include "GameClient/Drawable.h"
+#include "GameClient/GameClient.h"
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/ParticleSys.h"
 #include "GameLogic/GameLogic.h"
@@ -418,22 +419,48 @@ void damBreak(const Object &dam,bool fromSave) {
     });
 }
 
+// Keep ferries and ships in the naval destruction path even when a dam
+// catches them. Amphibious ground vehicles in a ford are still ground units.
+static bool isVessel(const Object &object) {
+    if(object.isKindOf(KINDOF_BOAT) || object.isKindOf(KINDOF_AIRCRAFT_CARRIER)) return true;
+    const bool transport=object.isKindOf(KINDOF_TRANSPORT);
+    if(!transport && !object.isKindOf(KINDOF_VEHICLE)) return false;
+    const auto *ai=object.getAI();
+    return ai && (ai->getLocomotorSet().getValidSurfaces()==LOCOMOTORSURFACE_WATER ||
+        (transport && vesselRole(object)==WaterFoamParticlePolicy::Vessel::LandingCraft));
+}
+
+void flooded(const Object &object) {
+    if(!enabled() || !TheGlobalData->m_floodPhysics || !TheGameClient || object.isContained() ||
+       object.isKindOf(KINDOF_STRUCTURE) || object.isKindOf(KINDOF_BRIDGE) ||
+       object.isKindOf(KINDOF_AIRCRAFT) || object.isKindOf(KINDOF_HULK) ||
+       object.isKindOf(KINDOF_PROJECTILE) || object.isKindOf(KINDOF_PARACHUTE) ||
+       object.isKindOf(KINDOF_MINE) || object.isKindOf(KINDOF_DEMOTRAP)) return;
+    if(object.isKindOf(KINDOF_VEHICLE) || object.isKindOf(KINDOF_INFANTRY)) {
+        // FLOODED is also set on immune units. Check the actual outcome of
+        // the existing damage call, never the visual condition or water depth.
+        if(!object.isEffectivelyDead() || isVessel(object)) return;
+    } else {
+        // Only topplable tree props. Client-only trees use the terrain batch.
+        static const NameKeyType topple=NAMEKEY("ToppleUpdate");
+        if(!object.isKindOf(KINDOF_SHRUBBERY) || !object.findUpdateModule(topple)) return;
+    }
+    auto *draw=object.getDrawable();
+    if(!draw) return;
+    const Coord3D at=*object.getPosition();
+    const Real heading=object.getOrientation();
+    draw->doClientWork([draw,at,heading] {
+        TheGameClient->floodedDrawable(draw,at,heading);
+    },Drawable::WORK_BEFORE_STATES);
+}
+
 void vesselDeath(const Object &ship) {
     if(!enabled() || !TheTerrainLogic || !TheGameLogic || ship.isContained() ||
        ship.isKindOf(KINDOF_HULK) || ship.isKindOf(KINDOF_PROJECTILE) ||
        ship.isKindOf(KINDOF_AIRCRAFT) || ship.isKindOf(KINDOF_INFANTRY) ||
-       ship.isKindOf(KINDOF_MINE) || ship.isKindOf(KINDOF_DEMOTRAP)) return;
+       ship.isKindOf(KINDOF_MINE) || ship.isKindOf(KINDOF_DEMOTRAP) || !isVessel(ship)) return;
     using namespace WaterFoamParticlePolicy;
     const bool boat=ship.isKindOf(KINDOF_BOAT) || ship.isKindOf(KINDOF_AIRCRAFT_CARRIER);
-    if(!boat) {
-        // A ferry can be a TRANSPORT without BOAT or VEHICLE. Use the full
-        // locomotor set so a tank in a ford cannot qualify in water mode.
-        const bool transport=ship.isKindOf(KINDOF_TRANSPORT);
-        if(!transport && !ship.isKindOf(KINDOF_VEHICLE)) return;
-        const auto *ai=ship.getAI();
-        if(!ai || (ai->getLocomotorSet().getValidSurfaces()!=LOCOMOTORSURFACE_WATER &&
-                   !(transport && vesselRole(ship)==Vessel::LandingCraft))) return;
-    }
     const auto &p=*ship.getPosition();
     VesselLoss v;
     v.at={p.x,p.y,p.z};

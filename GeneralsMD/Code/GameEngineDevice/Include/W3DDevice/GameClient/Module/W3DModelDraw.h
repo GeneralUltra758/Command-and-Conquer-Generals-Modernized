@@ -282,6 +282,8 @@ typedef std::map< TransitionSig, ModelConditionInfo, std::less<TransitionSig> > 
 
 /// a ShowSubObject or HideSubObject line on one model, every level of detail and the bones below; FALSE when nothing has the name
 Bool hideShowSubObject(RenderObjClass *fullObject, const char *name, Bool hide);
+/// Apply the state's hidden parts, idle muzzle flashes and headlights to a scene-only copy.
+void applyStaticModelVisibility(RenderObjClass *model, const ModelConditionInfo *state);
 
 //-------------------------------------------------------------------------------------------------
 // this is more efficient and also helps solve a projectile-launch-offset problem for double-upgraded
