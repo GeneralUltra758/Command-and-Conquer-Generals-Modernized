@@ -242,6 +242,9 @@ class Field {
     Flow last{};
     std::vector<Bed> bed;
     Transport foam;
+    // Small local crests around floating debris. Never feed these back into
+    // transport (or the next frame). Allocate only on the first contact.
+    std::vector<unsigned char> contacts;
     float toX=0,toY=0,settled=0;
     int prepared=-1;
     bool fine=false;
@@ -326,6 +329,7 @@ public:
 
     template<class Height,class Ground>
     bool update(const Grid &g,const Flow &f,float preferred,bool ultra,Height height,Ground ground,bool raised=true) {
+        contacts.clear();
         if(!g.valid() || !(f.strength>0) || f.outlet || !(f.halfWidth>0) || !(f.age>=0) ||
            !std::isfinite(f.age) || !std::isfinite(f.halfWidth)) return false;
         // The fall starts before the first push. Defer channel construction
@@ -372,6 +376,10 @@ public:
         }
         result.foam=(foam.width==grid.w && foam.height==grid.h) ?
             foam.at(x,y,last.age) : foam.sample(x*toX,y*toY,last.age);
+        if(!contacts.empty()) {
+            const float contact=contacts[y*grid.w+x]/255.f;
+            result.foam+=contact*(1.f-result.foam);
+        }
         // Long rollers, displaced in the same map-space coordinates as
         // the foam streaks. Fade both into the last film at either bank.
         const float span=last.halfWidth;
@@ -399,6 +407,65 @@ public:
         result.offset=(rise+result.offset)*reveal-rise;
         result.foam=reveal*sat(result.foam+front*(.32f+.17f*ripple));
         return result;
+    }
+
+    // Read the same transport as the foam. Its velocity is in reduced-grid
+    // cells per second. Convert back through both scales and the map rotation.
+    // Read the *current* mesh height as the wave advances between foam steps.
+    struct Current {
+        Vec velocity;
+        float z=0,depth=0,rise=0;
+        bool wet() const { return depth>.5f && rise>1.f; }
+    };
+    bool flowing() const { return !bed.empty() && prepared>=0; }
+
+    template<class MeshPoint>
+    Current current(Vec p,const MeshPoint *mesh) const {
+        if(!flowing() || !mesh) return {};
+        const Vec a=grid.local(p);
+        if(!(a.x>=0 && a.x<grid.w-1 && a.y>=0 && a.y<grid.h-1)) return {};
+        const int x=int(a.x),y=int(a.y);
+        const Vec q={a.x*toX,a.y*toY};
+        const int i=(std::min)(int(q.x),foam.width-2),j=(std::min)(int(q.y),foam.height-2);
+        Current result;
+        for(int dy=0;dy<2;++dy) for(int dx=0;dx<2;++dx) {
+            const auto &c=foam.cells[(j+dy)*foam.width+i+dx];
+            if(c.wet>0) {
+                const float weight=(dx?q.x-i:1.f-(q.x-i))*(dy?q.y-j:1.f-(q.y-j))*c.wet;
+                result.velocity=result.velocity+c.velocity*weight;
+            }
+            const int u=x+dx,v=y+dy;
+            const auto &node=mesh[(v+1)*(grid.w+2)+1+u];
+            const float weight=(dx?a.x-x:1.f-(a.x-x))*(dy?a.y-y:1.f-(a.y-y));
+            const float rise=node.height+sample(u,v,node.height,node.velocity).offset;
+            result.rise+=rise*weight;
+            result.depth+=(grid.level+rise-bed[v*grid.w+u].ground)*weight;
+        }
+        result.z=grid.level+result.rise;
+        result.velocity=(grid.axis*(result.velocity.x/toX)+grid.axis.left()*(result.velocity.y/toY))*grid.cell;
+        if(!result.wet()) result.velocity={};
+        return result;
+    }
+
+    // Rasterise a short patch of disturbed foam in the existing water
+    // vertices. The shader breaks it into streaks with the local current.
+    void contact(Vec at,Vec direction,float radius,float strength) {
+        if(!flowing() || !(strength>0) || !(radius>0)) return;
+        const Vec a=grid.local(at);
+        if(!(a.x>=0 && a.x<grid.w-1 && a.y>=0 && a.y<grid.h-1)) return;
+        if(contacts.empty()) contacts.assign(bed.size(),0);
+        const Vec axis=direction.unit(grid.axis);
+        const float span=std::clamp(radius/grid.cell,1.15f,6.f);
+        const int reach=int(std::ceil(span*1.9f));
+        const int x0=(std::max)(0,int(a.x)-reach),x1=(std::min)(grid.w-1,int(a.x)+reach);
+        const int y0=(std::max)(0,int(a.y)-reach),y1=(std::min)(grid.h-1,int(a.y)+reach);
+        for(int y=y0;y<=y1;++y) for(int x=x0;x<=x1;++x) {
+            const Vec d=(grid.world(float(x),float(y))-at)*(1.f/(span*grid.cell));
+            const float cross=d.dot(axis.left()),along=(d.dot(axis)-.4f)*.7f;
+            const float crest=sat(strength)*ease(1.f-(cross*cross+along*along));
+            auto &wet=contacts[y*grid.w+x];
+            wet=(std::max)(wet,static_cast<unsigned char>(crest*255.f));
+        }
     }
 
     // A ribbon of connected triangles at the actual lake lip. A ballistic

@@ -1,6 +1,7 @@
 #include "test_harness.h"
 #include "Platform/WaterInteractions.h"
 #include "Platform/WaterFlood.h"
+#include "Platform/WaterFloodDrift.h"
 #include "Platform/NavalDestruction.h"
 #include "Platform/FireSmokePolicy.h"
 #include "Vegetation/VegetationEvents.h"
@@ -465,6 +466,128 @@ TEST(flood_render_copy_tapers_exposed_banks_and_reconstructs_a_settled_pool) {
     flow.outlet=false;
     g.cell=0;
     CHECK(!field.update(g,flow,37,true,wet,bed));
+}
+
+TEST(flood_drift_reads_rotated_reduced_currents_and_rejects_standing_water) {
+    using namespace WaterFlood;
+    const Grid grid{49,241,{100,0},{0,1},10,3};
+    Flow flow{{100,240,120},-1,0,110,6,1};
+    struct Node { float height,velocity; };
+    std::vector<Node> mesh((grid.w+2)*(grid.h+2),{37,0});
+    Field field;
+    const auto wet=[](int,int){return 37.f;};
+    const auto bed=[](Vec){return 6.f;};
+    const Vec point=grid.world(24,28);
+    CHECK(!field.current(point,mesh.data()).wet());
+    CHECK(field.update(grid,flow,37,false,wet,bed));
+    const auto water=field.current(point,mesh.data());
+    CHECK(water.wet() && water.z>36 && water.z<44);
+    CHECK(water.velocity.x< -44 && std::abs(water.velocity.y)<15);
+    CHECK(Drift::catches(water,9,Cargo::Tree));
+    CHECK(!Drift::catches(water,water.z-1,Cargo::Tree));
+    CHECK(!Drift::catches({{},40,37,37},10,Cargo::Vehicle));
+    CHECK(!field.current(grid.world(-1,28),mesh.data()).wet());
+    CHECK(!field.current(grid.world(24,241),mesh.data()).wet());
+    // Contact foam belongs only to the current render. It must not steer
+    // the next model, alter wave height, or contaminate foam transport.
+    const auto base=field.sample(24,28,37);
+    field.contact(point,water.velocity,16,.85f);
+    CHECK(field.sample(24,28,37).foam>base.foam);
+    const auto withContact=field.current(point,mesh.data());
+    CHECK(withContact.z==water.z && (withContact.velocity-water.velocity).norm2()==0);
+    CHECK(field.update(grid,flow,37,false,wet,bed));
+    CHECK(field.sample(24,28,37).foam==base.foam);
+    // Heights move between transport steps. Never follow stale foam over dry land.
+    for(auto &node:mesh) node.height=0;
+    const auto dry=field.current(point,mesh.data());
+    CHECK(!dry.wet() && dry.velocity.norm2()==0);
+}
+
+TEST(flood_drift_follows_the_current_and_stays_in_the_flood_at_any_tick_rate) {
+    using namespace WaterFlood;
+    const auto river=[](Vec p){
+        if(p.x>140 || p.y>80) return Field::Current{};
+        return Field::Current{p.x<54 ? Vec{60,0} : Vec{0,55},40,24,37};
+    };
+    for(const auto kind:{Cargo::Tree,Cargo::Infantry,Cargo::Vehicle}) {
+        Vec reference;
+        for(int hz:{30,15,20,24,45,60}) {
+            Drift d;
+            d.kind=kind;
+            d.extent=kind==Cargo::Tree ? 25 : 11;
+            d.release(river(d.at),317);
+            d.advance(0.f,river);
+            CHECK(d.at.norm2()==0 && d.age==0);
+            // Eddies can carry a floating trunk back across x=54 after
+            // the turn. Check its path, bank contact and rate consistency.
+            float farthest=0;
+            for(int i=0;i<hz*3;++i) {
+                d.advance(1.f/hz,river);
+                farthest=(std::max)(farthest,d.at.x);
+                CHECK(river(d.at).wet());
+            }
+            CHECK(d.valid() && farthest>60 && d.at.y>50 && d.at.y<=80);
+            if(hz==30) reference=d.at;
+            else CHECK((d.at-reference).norm2()<4.f);
+            CHECK(std::abs(d.z-40)<.01f);
+            Drift restored=d;
+            for(int i=0;i<hz*10;++i) {
+                d.advance(1.f/hz,river);
+                restored.advance(1.f/hz,river);
+                CHECK(d.at.y<=80 && (d.at-restored.at).norm2()==0 && d.heading==restored.heading);
+            }
+            CHECK(d.done() && d.sink()==1.f);
+        }
+    }
+}
+
+TEST(flood_drift_deflects_only_touching_wrecks_and_moves_the_lighter_one_more) {
+    using namespace WaterFlood;
+    const auto river=[](Vec){return Field::Current{{56,0},40,25,37};};
+    Drift light;
+    light.kind=Cargo::Vehicle;
+    light.extent=10;
+    light.z=40;
+    light.release(river({}),52);
+    Drift heavy=light;
+    heavy.extent=18;
+    heavy.at.y=32;
+    const float dt=1.f/30.f;
+    light.deflect(heavy,dt);
+    CHECK(heavy.velocity.y==0 && light.velocity.y==0);
+    heavy.at.y=17;
+    heavy.kind=Cargo::Infantry;
+    light.deflect(heavy,dt);
+    CHECK(heavy.velocity.y==0 && light.velocity.y==0);
+    heavy.kind=Cargo::Vehicle;
+    light.deflect(heavy,dt);
+    CHECK(heavy.velocity.y>0 && -light.velocity.y>heavy.velocity.y);
+    CHECK(heavy.at.y==17 && light.at.y==0);
+    for(int tick=0;tick<30;++tick) {
+        light.advance(dt,river);
+        heavy.advance(dt,river);
+        light.deflect(heavy,dt);
+    }
+    CHECK((heavy.at-light.at).norm2()>26.f*26.f);
+    CHECK(heavy.valid() && light.valid());
+}
+
+TEST(flood_drift_heavy_wrecks_sink_sooner_and_travel_less_than_light_ones) {
+    using namespace WaterFlood;
+    const auto river=[](Vec){return Field::Current{{56,0},40,25,37};};
+    Drift light;
+    light.kind=Cargo::Vehicle;
+    light.extent=6;
+    light.release(river({}),52);
+    Drift heavy=light;
+    heavy.extent=20;
+    light.advance(3.75f,river);
+    for(int i=0;i<75;++i) heavy.advance(.05f,river);
+    CHECK(heavy.done() && !light.done() && heavy.at.x<light.at.x);
+    heavy.heading=std::numeric_limits<float>::quiet_NaN();
+    CHECK(!heavy.valid());
+    light.kind=static_cast<Cargo>(255);
+    CHECK(!light.valid());
 }
 
 TEST(dam_spillway_stays_local_to_the_outlet_before_the_break) {
