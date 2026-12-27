@@ -3633,8 +3633,10 @@ if(Python3_Interpreter_FOUND)
       set_tests_properties(test_mod_bridge_save PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${ZH_GAME_DATA}")
     endif()
     if(ZH_PLATFORM_LINUX)
+      # CTest runs on Ubuntu after the Sniper build container exits. Let the
+      # space probe use CC or cc on the host where it loads the helper.
       add_test(NAME test_mod_enospc COMMAND "${Python3_EXECUTABLE}" -B
-        "${TESTS}/run_mod_enospc_check.py" $<TARGET_FILE:test_modmanager> "${CMAKE_C_COMPILER}")
+        "${TESTS}/run_mod_enospc_check.py" $<TARGET_FILE:test_modmanager>)
       set_tests_properties(test_mod_enospc PROPERTIES SKIP_RETURN_CODE 77)
     endif()
     if(ZH_PLATFORM_LINUX AND ZH_GAME_RENDERER STREQUAL "SDL_GPU")
