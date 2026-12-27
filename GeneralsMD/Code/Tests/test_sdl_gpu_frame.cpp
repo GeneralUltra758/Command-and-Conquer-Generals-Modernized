@@ -686,8 +686,8 @@ static void check_gpu_ocean_wave_model(SdlGpuFrame *frame)
 	pixel_source+=std::to_string(count*2)+"]; };\n";
 	WaterSurfaceModel::AppendHLSL(pixel_source);
 	pixel_source+=
-		"float3 blendAt(float2 offset,float4 f,float2 gradient) {\n"
-		"float3 legacy=waterWave(f.xy+offset,f.z), ocean=waterOceanWave(f.xy+offset,f.z);\n"
+		"float3 blendAt(float2 offset,float4 f,float2 gradient,float3 legacy) {\n"
+		"float3 ocean=waterOceanWave(f.xy+offset,f.z);\n"
 		"float weight=saturate(f.w+dot(offset,gradient));\n"
 		"float3 result=legacy+(ocean-legacy)*weight;\n"
 		"result.yz+=(ocean.x-legacy.x)*gradient; return result; }\n"
@@ -702,12 +702,15 @@ static void check_gpu_ocean_wave_model(SdlGpuFrame *frame)
 		// including the derivative inputs consumed by crest filtering across FFT seams.
 		"if(column>=30) { float4 swell;float4 reduced=waterOceanSurface(f.xy,f.z,swell,false);\n"
 		"return column<34?swell[column-30]:reduced[column-34]; }\n"
-		"if (column<3) return blendAt(float2(0,0),f,gradient)[column];\n"
+		// Compare the neutral blend to its actual input. Two separately
+		// optimized wave evaluations can round the phase differently.
+		"float3 base=waterWave(f.xy,f.z);\n"
+		"if (column<3) return blendAt(float2(0,0),f,gradient,base)[column];\n"
 		"if (column<7) { float2 offset=column==3?float2(0.03125,0):\n"
 		"column==4?float2(-0.03125,0):column==5?float2(0,0.03125):float2(0,-0.03125);\n"
-		"return blendAt(offset,f,gradient).x; }\n"
+		"return blendAt(offset,f,gradient,waterWave(f.xy+offset,f.z)).x; }\n"
 		"if (column<10) return waterOceanWave(f.xy,f.z)[column-7];\n"
-		"if (column<13) return waterWave(f.xy,f.z)[column-10];\n"
+		"if (column<13) return base[column-10];\n"
 		"if (column==13) return waterOceanSurface(f.xy,f.z).w;\n"
 		"if (column>=26) { float2 offset=column==26?float2(0.25,0):column==27?float2(-0.25,0):\n"
 		"column==28?float2(0,0.25):float2(0,-0.25); return waterOceanWave(f.xy+offset,f.z).x; }\n"
@@ -4872,7 +4875,9 @@ Result main(float4 pixel:SV_Position) {
  Result result;
  if(Meta.z<1.5) {
   uint id=(uint)pixel.x+(uint)pixel.y*(uint)Meta.x;float u=(float(id)+0.5)/Meta.w;
-  float phase=float(id)*2.399963229728653;float3 ray;
+  // Golden angle in 2^32 units per turn. Wrap in uint before conversion
+  // so even the last sphere sample feeds sin/cos less than one turn.
+  float phase=float(id*0x61C88647u)*(6.28318530718/4294967296.0);float3 ray;
   if(Meta.z<0.5) {float z=1.0-2.0*u,r=sqrt(max(0.0,1.0-z*z));ray=float3(r*cos(phase),r*sin(phase),z);}
   else {
    float3 n=normalize(Queries[0].normal.xyz);
@@ -6922,8 +6927,11 @@ if(col==16) return float4(lod,fftShadingVariance(lod));
 if(col==17) return float4(max(abs(filtered.displacement-s.displacement),
     max(abs(filtered.derivativeX-s.derivativeX),abs(filtered.derivativeY-s.derivativeY))),
     abs(filtered.compression-s.compression)+abs(filtered.incidentCompression-s.incidentCompression));
-return float4(abs(filtered.generatedRaw-s.generatedRaw),abs(filtered.generatedHeight-s.generatedHeight),
-    abs(filtered.vesselHeight-s.vesselHeight),abs(filtered.vesselCrest-s.vesselCrest));}
+// Test equality directly. A fused multiply-subtract can leave a residual
+// even when both stored heights are exactly equal.
+float4 a=float4(filtered.generatedRaw,filtered.generatedHeight,filtered.vesselHeight,filtered.vesselCrest);
+float4 b=float4(s.generatedRaw,s.generatedHeight,s.vesselHeight,s.vesselCrest);
+return float4(a!=b);}
 )HLSL";
 	if(bowLift) {
         const std::string oldStruct="nointerpolation float4 Registered:TEXCOORD1;";
