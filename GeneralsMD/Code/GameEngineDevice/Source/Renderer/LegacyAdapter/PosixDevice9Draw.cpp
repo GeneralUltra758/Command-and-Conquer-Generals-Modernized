@@ -1295,6 +1295,13 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
     }
 	// The dedicated generated water vertex path deliberately avoids arbitrary engine-program
 	// pairing. Only this path may bind native FFT textures to the vertex stage.
+    const bool modernWaterProgram = !SunActive
+        && (pixel_engine == ENGINE_SHADER_WATER_TRAPEZOID || pixel_engine == ENGINE_SHADER_WATER_RIVER);
+    const bool traceWater = phases.On && modernWaterProgram && Timing_Is_Asked();
+    const auto countPrograms = [&] { return Programs->Programs_Built() + Gpu->Water_Shading_Programs(); };
+    const auto countPipelines = [&] { return Pipelines->Pipelines_Requested() + Gpu->Water_Depth_Pipelines(); };
+    const unsigned waterPrograms = traceWater ? countPrograms() : 0;
+    const unsigned waterPipelines = traceWater ? countPipelines() : 0;
 	const bool fft_requested = Water_Fft_Requested(vertex_engine,pixel_engine,vertex);
 	const bool river_fft = !SunActive && pixel_engine == ENGINE_SHADER_WATER_RIVER
 		&& vertex_engine == ENGINE_SHADER_NONE && !vertex.LightingEnabled
@@ -1343,8 +1350,6 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
         && PixelShaderConstants[ModernWaterMaterial::RegisterParameters][3] > 0.5f
         && PixelShaderConstants[ModernWaterMaterial::RegisterParameters][3] < 1.5f
         && HardwareRayTracing::Requested() && HardwareRayTracing::Available(this);
-    const bool modernWaterProgram = !SunActive
-        && (pixel_engine == ENGINE_SHADER_WATER_TRAPEZOID || pixel_engine == ENGINE_SHADER_WATER_RIVER);
     const char *waterDebug = modernWaterProgram ? getenv("ZH_WATER_DEBUG") : nullptr;
     const bool aircraftDiagnostic = WaterAircraftRipple::IsDiagnostic(waterDebug);
     bool effectiveOpenSea = open_sea;
@@ -2555,6 +2560,10 @@ RenderResult PosixDevice9::Gpu_Draw(const DrawCall &call, bool allowTerrainRelie
             }
         }
     }
+    // Include the idle pipeline selected by the optional aircraft scissor pass.
+    if (traceWater)
+        Timing_Water_Draw(pixel_engine == ENGINE_SHADER_WATER_RIVER, clean_main, scaledWater != nullptr,
+            hasAircraftEvents, countPrograms() - waterPrograms, countPipelines() - waterPipelines);
     if (orderedInstanced) {
         // Only proven ordered subruns enter MDI. Every refusal keeps the same
         // ordered prepared-packet fallback; a committed MDI run is never replayed.

@@ -3655,8 +3655,15 @@ if(Python3_Interpreter_FOUND)
       add_test(NAME test_unified_commands COMMAND "${Python3_EXECUTABLE}" -B
         "${TESTS}/run_unified_commands_check.py" "${_mod_test_game}" "${CMAKE_BINARY_DIR}/overlay")
       set_tests_properties(test_unified_commands PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360 RUN_SERIAL TRUE)
+      add_test(NAME test_campaign_water_preload COMMAND "${Python3_EXECUTABLE}" -B
+        "${TESTS}/run_water_preload_check.py" "${_mod_test_game}" "${CMAKE_BINARY_DIR}/overlay")
+      add_test(NAME test_campaign_water_breach COMMAND "${Python3_EXECUTABLE}" -B
+        "${TESTS}/run_water_preload_check.py" "${_mod_test_game}" "${CMAKE_BINARY_DIR}/overlay" --breach)
+      set_tests_properties(test_campaign_water_preload test_campaign_water_breach
+        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360 RUN_SERIAL TRUE)
       if(ZH_GAME_DATA)
-        set_tests_properties(test_unified_commands PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${ZH_GAME_DATA}")
+        set_tests_properties(test_unified_commands test_campaign_water_preload test_campaign_water_breach
+          PROPERTIES ENVIRONMENT "ZH_DATA_DIR=${ZH_GAME_DATA}")
       endif()
     endif()
   endif()
