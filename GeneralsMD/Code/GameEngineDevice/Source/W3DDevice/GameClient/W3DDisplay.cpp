@@ -4749,12 +4749,13 @@ void W3DDisplay::setClipRegion( IRegion2D *region )
 }  // end setClipRegion
 
 //=============================================================================
-/* we don't really need to override this call, since we will soon be called to
-	update every shroud cell explicitly...
-*/
 void W3DDisplay::clearShroud()
 {
-	// nothing
+	// Keep the clear ahead of the partition's cell writes, even on the logic thread.
+	LOGIC_AFTER_TICK( [this]() { clearShroud(); } );
+	LOGIC_CENSUS( CENSUS_DISPLAY );
+	if (TheTerrainRenderObject && TheTerrainRenderObject->getShroud())
+		TheTerrainRenderObject->getShroud()->fillShroudData((W3DShroudLevel)TheGlobalData->m_shroudAlpha);
 }
 
 //=============================================================================
