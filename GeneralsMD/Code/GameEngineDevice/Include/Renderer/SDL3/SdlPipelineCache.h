@@ -110,6 +110,8 @@ public:
 	/// Adopt every submitted job on the owner thread. Returns the number the device refused.
 	unsigned Finish_Queued(void (*refresh)() = nullptr);
 	unsigned int Pipelines_Built() const { return Built; }
+	/// Count a new key at submission, including a background request that finishes on a later frame.
+	unsigned int Pipelines_Requested() const { return static_cast<unsigned>(Pipelines.size()) + Pending_Count(); }
 	/// Names a program for a refusal's log line (the device points it at SdlProgramCache::Key_Of).
 	std::function<std::string(const SDL_GPUShader *)> Describe_Shader;
 

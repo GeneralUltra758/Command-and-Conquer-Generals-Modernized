@@ -2639,6 +2639,13 @@ void WaterRenderObjClass::ensureMapReflectionTarget(void)
 	m_reflectionReused=TRUE; // a newly allocated target must be rendered even at a stationary camera
 }
 
+#if ZH_VULKAN_WATER
+static bool usesRiverFft()
+{
+	return Mods::current().family == Mods::ModFamily::ZeroHourEnhanced;
+}
+#endif
+
 void WaterRenderObjClass::setupModernWaterShader(Bool river, Bool heightCorrection, Bool waveCage, Bool rotorHeight, Bool turnFlow)
 {
 #if ZH_MODERN_WATER
@@ -2748,7 +2755,7 @@ void WaterRenderObjClass::setupModernWaterShader(Bool river, Bool heightCorrecti
 #if ZH_VULKAN_WATER
 	// Request one shared current over the entire Enhanced river, even on
 	// patches that have no crossing. The backend confirms FFT availability.
-	materialOptics.w = river && Mods::current().family == Mods::ModFamily::ZeroHourEnhanced ? 1.f : 0.f;
+	materialOptics.w = river && usesRiverFft() ? 1.f : 0.f;
 #endif
 	setModernWaterConstants(ModernWaterMaterial::RegisterOptics, materialOptics, 1);
 	setModernWaterConstants(ModernWaterMaterial::RegisterSurface, materialSurface, 1);
@@ -2961,7 +2968,9 @@ void WaterRenderObjClass::updateModernWaterTextures(void)
 #if ZH_VULKAN_WATER
 void WaterRenderObjClass::describeWaterPipelines(RenderWarmupOptions &water) const
 {
+	water.RiverFft = usesRiverFft();
 	if (water.Phase == RenderWarmupPhase::BeginMapLoad) {
+		water.FloodGrid = TheTerrainLogic && TheTerrainLogic->getWaypointByName("WaveGuide1");
 		// The map file is in memory. Optical masks, skirt seas and saved heights are settled
 		// later, so the final pass checks the exact draw list before the first gameplay frame.
 		Int firstLevel = 0;
@@ -2979,6 +2988,7 @@ void WaterRenderObjClass::describeWaterPipelines(RenderWarmupOptions &water) con
 		water.OpenSea = water.MainLevel && m_waterMovement.Current();
 		return;
 	}
+	water.FloodGrid = TheTerrainLogic && TheTerrainLogic->getWaterGrid()->isMotionEnabled();
 	water.OpenSea = m_waterMovement.Current() && std::any_of(m_modernOpticalTextures.begin(), m_modernOpticalTextures.end(),
 		[](const ModernOpticalTexture &level) { return level.localMask.Valid(); });
 	for (const auto &polygon : m_waterPolygonsForDraw) {

@@ -199,6 +199,11 @@ public:
 	// Map warmup and live draws must use identical colour and depth replay keys.
 	SdlPipelineKey Multisample_Key(const SdlPipelineKey &key, SDL_GPUShader *coveragePixel) const;
 	static SdlPipelineKey Depth_Replay_Key(const SdlPipelineKey &key);
+	// Shared by map loading and the first visible draw. Neither key depends on target size.
+	bool Water_Shading_Keys(const SdlPipelineKey &key, SdlPipelineKey &shade, SdlPipelineKey &composite);
+	// These resources live outside the general program and pipeline caches.
+	unsigned Water_Shading_Programs() const { return (WaterDepthPixel != nullptr) + (WaterCompositePixel != nullptr); }
+	unsigned Water_Depth_Pipelines() const { return (WaterDepthPipelines[0] != nullptr) + (WaterDepthPipelines[1] != nullptr); }
 	void Prepare_Multisample_Draw(const SdlTarget &, class SdlPipelineCache &, const SdlPipelineKey &, SdlRecordedDraw &,
 		SDL_GPUShader *coveragePixel = nullptr);
 	// On success the material uses a smaller raster. Geometry and compositing stay at scene resolution.
@@ -571,11 +576,12 @@ private:
 	void Release_Scene_Targets();
 	struct WaterShadingTarget {
 		SdlTarget Surface = {};
-		SDL_GPUGraphicsPipeline *LoadDepth = nullptr;
+		SDL_GPUGraphicsPipeline *LoadDepth = nullptr; // borrowed from WaterDepthPipelines
 		uint64_t LastFrame = 0;
 		bool Failed = false;
 	};
 	WaterShadingTarget &Water_Shading_Target(const SdlTarget &, unsigned divisor);
+	bool Prepare_Water_Shading_Pipelines(unsigned format);
 	bool Create_Water_Shading_Target(WaterShadingTarget &, unsigned format, unsigned divisor);
 	void Release_Water_Shading_Target(WaterShadingTarget &);
 	void Release_Multisample_Targets();
@@ -643,6 +649,7 @@ private:
 	SDL_GPUGraphicsPipeline *SceneDepthPipeline = NULL;
 	SDL_GPUSampler *SceneDepthSampler = NULL;
 	SDL_GPUShader *WaterCompositePixel = nullptr, *WaterDepthPixel = nullptr;
+	SDL_GPUGraphicsPipeline *WaterDepthPipelines[2] = {}; // BGRA8 and FP16, independent of resolution
 	SDL_GPUSampler *WaterLinearSampler = nullptr;
 	// Retain each size until its last batch is submitted, including mid-frame settings changes.
 	WaterShadingTarget WaterShadingTargets[2][2]; // Full / 2 and Full / 4, BGRA8 and FP16

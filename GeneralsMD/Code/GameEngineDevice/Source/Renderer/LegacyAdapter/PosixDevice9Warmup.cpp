@@ -46,6 +46,7 @@ struct PipelineTarget {
     unsigned stencilWrite = 0;
     D3DPRIMITIVETYPE primitive = D3DPT_TRIANGLELIST;
     unsigned casterStride = 0;
+    bool scaledWater = false;
 };
 
 VertexPipelineDescription vertexDescription(unsigned fvf, unsigned stages, bool lit, unsigned lights = 0)
@@ -208,6 +209,13 @@ struct PipelineWarmup
         key.ShadowCasterStride = target.casterStride;
         auto submitDraw = [&]() {
             submit(key);
+            if (target.scaledWater) {
+                SdlPipelineKey shade, composite;
+                if (gpu.Water_Shading_Keys(key, shade, composite)) {
+                    submit(shade);
+                    submit(composite);
+                } else ++result.Failed;
+            }
             if (!target.multisample || !key.DepthTest) return;
             submit(gpu.Multisample_Key(key, coverage));
             if (key.DepthWrite) submit(gpu.Depth_Replay_Key(key));
@@ -259,21 +267,38 @@ struct PipelineWarmup
         draw(v, vs, programs.Sun_Pixel_Program(p, ENGINE_SHADER_NONE), blend, cull, shadowTarget);
     }
 
-    void waterSurface(int program, bool mainLevel, bool open, bool aircraft, unsigned cull = D3DCULL_NONE)
+    enum class WaterMesh { Polygon, FloodGrid, Spillway };
+    void waterSurface(int program, bool mainLevel, bool open, bool aircraft, unsigned cull,
+                      WaterMesh meshType = WaterMesh::Polygon)
     {
         if (limited()) return;
-        auto v = vertexDescription(dual, 4, false);
+        const bool grid = meshType == WaterMesh::FloodGrid;
+        auto v = vertexDescription(grid ? dual & ~D3DFVF_NORMAL : dual, 4, false);
         project(v, 2);
         const bool river = program == ENGINE_SHADER_WATER_RIVER || program == ENGINE_SHADER_WATER_CLASSIC_RIVER;
         if (!modernWater) v.Stages[1].TextureCoordinateIndex = 0;
         if (river) v.Stages[3].TextureCoordinateIndex = 1;
         else project(v, 3);
-        const auto &vs = !river && fftWater ? programs.Water_Vertex_Program(v, waterArray, mainLevel)
-            : programs.Vertex_Program(v);
+        // Match the river's optional FFT current. The grid and spillway
+        // already carry their heights in the vertices.
+        const auto &vs = meshType == WaterMesh::Polygon && fftWater && (!river || options.RiverFft)
+            ? programs.Water_Vertex_Program(v, river || waterArray, mainLevel, river) : programs.Vertex_Program(v);
         const auto &ps = programs.Engine_Pixel_Program(program, pixelDescription(0, false, false).PixelPipeline,
             open, mainLevel, rayWater, aircraft);
         const MaterialBlend blend = modernWater && options.Additive ? Additive : Alpha;
-        draw(v, vs, ps, blend, cull, singleSampleTarget);
+        auto target = singleSampleTarget;
+        if (grid) target.primitive = D3DPT_TRIANGLESTRIP;
+        // Any surface can enter the view after loading. Both the smaller
+        // material pass and its full-size composite need their own keys.
+        target.scaledWater = mapLoad && modernWater &&
+            WaterPerformanceSettings::Applied().shadingDivisor > 1;
+        draw(v, vs, ps, blend, cull, target);
+        // A scripted camera transition can bypass bloom for one frame while
+        // the flood is still visible. Its back buffer needs a different key.
+        if (meshType != WaterMesh::Polygon && aircraft && sceneFormat != backFormat) {
+            target.colour = backFormat;
+            draw(v, vs, ps, blend, cull, target);
+        }
         if (!modernWater && !river) draw(v, vs, ps, DestinationAlpha, cull, singleSampleTarget);
     }
 
@@ -286,9 +311,19 @@ struct PipelineWarmup
         }
         // The full shoreline program can serve open sea, and its aircraft layout
         // can render an empty packet. Queue those general programs first.
-        const bool ripples = !options.MapSurfacesKnown || options.AircraftRipples;
+        // Impacts, wakes and breaches use the event packet on any surface
+        // even when aircraft effects are off.
+        // The moving grid is a strip without normals. The falling sheet is a
+        // two-sided triangle list. Both can first appear in the middle of a shot.
+        const bool flood = mapLoad && options.FloodGrid;
+        const bool ripples = mapLoad || !options.MapSurfacesKnown || options.AircraftRipples;
         const bool main = !options.MapSurfacesKnown || options.MainLevel;
         const bool other = options.OtherLevels || (main && !cleanWater);
+        if (flood) {
+            for (bool events : {true, false})
+                waterSurface(ENGINE_SHADER_WATER_TRAPEZOID, false, false, events, D3DCULL_CW, WaterMesh::FloodGrid);
+            waterSurface(ENGINE_SHADER_WATER_TRAPEZOID, false, false, true, D3DCULL_NONE, WaterMesh::Spillway);
+        }
         for (bool open : {false, true}) {
             if (open && (!fftWater || (options.MapSurfacesKnown && !options.OpenSea))) break;
             for (bool aircraft : {true, false}) {
@@ -662,7 +697,7 @@ RenderWarmupStats PosixDevice9::Warm_Up_Render_Pipelines(bool modernWater, unsig
     if (options.Phase == RenderWarmupPhase::FinishMapLoad) {
         // These caches build directly on the render thread. Use the time while
         // the workers are still compiling, after the map and any save are final.
-        if (warmup.fftWater && (options.MainLevel || options.OtherLevels))
+        if (warmup.fftWater && (options.MainLevel || options.OtherLevels || (options.Rivers && options.RiverFft)))
             Gpu->Prewarm_Ocean(WaterPerformanceSettings::Applied().requestedFftResolution);
         Prewarm_Post(options);
     }

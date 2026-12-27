@@ -2389,6 +2389,61 @@ static void check_render_warmup(PosixDevice9 *device)
 	CHECK(canopy.Programs >= MAXIMUM_VERTEX_LIGHTS && canopy.Pipelines >= MAXIMUM_VERTEX_LIGHTS);
 	CHECK(canopy.Pending == 0 && canopy.Failed == 0);
 
+	// A flood can start with aircraft effects off and no other water polygon.
+	// Prepare both grid strips (idle and active) and the two-sided spillway.
+	// On HDR scenes the two active draws can also hit the back buffer on a cut.
+	auto flood = restored;
+	flood.FloodGrid = true;
+	flood.AircraftRipples = false;
+	auto &divisor = WaterPerformanceSettings::Applied().shadingDivisor;
+	const auto previousDivisor = divisor;
+	divisor = 1;
+	const auto breach = device->Warm_Up_Render_Pipelines(true, 1, 1, flood);
+	const bool hdr = SDL_GPUTextureSupportsFormat(device->Get_Gpu()->Device(),
+		SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, SDL_GPU_TEXTURETYPE_2D,
+		SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+	const unsigned floodVariants = hdr ? 5 : 3;
+	CHECK(breach.Attempts == canopy.Attempts + floodVariants && breach.Pipelines >= 2);
+	CHECK(breach.Pending == 0 && breach.Failed == 0);
+	// Quarter and half resolution share the same blend state. Changing
+	// resolution must leave the already prepared native path usable.
+	divisor = 4;
+	const auto quarter = device->Warm_Up_Render_Pipelines(true, 1, 1, flood);
+	// Each draw needs a material and a composite. Idle and active strips
+	// share one composite because only their material pixels differ.
+	CHECK(quarter.Attempts == breach.Attempts + 2 * floodVariants);
+	CHECK(quarter.Pipelines == 2 * floodVariants - 1);
+	CHECK(quarter.Pending == 0 && quarter.Failed == 0);
+	divisor = 2;
+	const auto repeatBreach = device->Warm_Up_Render_Pipelines(true, 1, 1, flood);
+	CHECK(repeatBreach.Programs == 0 && repeatBreach.Pipelines == 0 && repeatBreach.Failed == 0);
+	// A river can first enter the camera halfway through a mission, with
+	// no flood grid and aircraft effects off. Impacts can still arrive.
+	river.AircraftRipples = false;
+	const auto ordinary = device->Warm_Up_Render_Pipelines(true, 1, 1, river);
+	CHECK(ordinary.Attempts == grassMirror.Attempts + 4 && ordinary.Pipelines == 3);
+	CHECK(ordinary.Pending == 0 && ordinary.Failed == 0);
+	divisor = 4;
+	river.AircraftRipples = true;
+	const auto riverReturn = device->Warm_Up_Render_Pipelines(true, 1, 1, river);
+	CHECK(riverReturn.Programs == 0 && riverReturn.Pipelines == 0 && riverReturn.Failed == 0);
+	auto multipleLevels = river;
+	multipleLevels.MainLevel = multipleLevels.OtherLevels = multipleLevels.OpenSea = true;
+	multipleLevels.AircraftRipples = false;
+	const auto levels = device->Warm_Up_Render_Pipelines(true, 1, 1, multipleLevels);
+	CHECK(levels.Pipelines > 0 && levels.Pending == 0 && levels.Failed == 0);
+	multipleLevels.AircraftRipples = true;
+	divisor = 2;
+	const auto impacts = device->Warm_Up_Render_Pipelines(true, 1, 1, multipleLevels);
+	CHECK(impacts.Programs == 0 && impacts.Pipelines == 0 && impacts.Failed == 0);
+	auto current = river;
+	current.RiverFft = true;
+	const auto flowing = device->Warm_Up_Render_Pipelines(true, 1, 1, current);
+	CHECK(flowing.Pending == 0 && flowing.Failed == 0);
+	const auto flowingReturn = device->Warm_Up_Render_Pipelines(true, 1, 1, current);
+	CHECK(flowingReturn.Programs == 0 && flowingReturn.Pipelines == 0 && flowingReturn.Failed == 0);
+	divisor = previousDivisor;
+
 	// Switching on MSAA adds scene colour, canopy coverage and depth replay pipelines.
 	// Repeating the load on the same device must reuse all of them.
 	auto *frame = device->Get_Gpu();

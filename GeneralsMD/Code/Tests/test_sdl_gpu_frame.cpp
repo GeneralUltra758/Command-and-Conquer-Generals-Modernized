@@ -159,12 +159,15 @@ public:
 				CHECK(!Cache->Ready(key));
 				CHECK(Cache->Queue(key));
 				CHECK(Cache->Queue(key));
+				CHECK(Cache->Pipelines_Requested() == 1);
 				auto immediate = key;
 				immediate.Cull = SDL_GPU_CULLMODE_BACK;
 				CHECK(Cache->Queue(immediate) && Cache->Pending_Count() == 2);
+				CHECK(Cache->Pipelines_Requested() == 2);
 				CHECK(Cache->Pipeline(immediate) != nullptr);
 				CHECK(Cache->Pending_Count() == 1);
 				CHECK(Cache->Finish_Queued() == 0 && Cache->Pending_Count() == 0);
+				CHECK(Cache->Pipelines_Requested() == 2);
 				CHECK(Cache->Ready(key) != nullptr);
 			}
 			Pipeline = Cache->Pipeline(key);
@@ -368,6 +371,21 @@ float4 main() : SV_Target {
 		frame->Target_Format(), frame->Depth_Format(), key, error));
 	SDL_GPUGraphicsPipeline *native = cache.Pipeline(key);
 	CHECK(native);
+	// Simulate the loading screen before either surface is visible. The
+	// first mid-scene draw, switching to open water and returning after a
+	// resize must all reuse the preloaded material and composite pipelines.
+	SdlPipelineKey openKey = key;
+	openKey.PixelShader = openPixel;
+	for (const auto &surface : {key, openKey}) {
+		SdlPipelineKey shade = {}, composite = {};
+		CHECK(frame->Water_Shading_Keys(surface, shade, composite));
+		CHECK(cache.Pipeline(shade));
+		CHECK(cache.Pipeline(composite));
+	}
+	const auto warmed = cache.Pipelines_Built();
+	const auto warmedDepth = frame->Water_Depth_Pipelines();
+	CHECK(warmedDepth > 0 && frame->Water_Shading_Programs() == 2);
+	CHECK(cache.Pipelines_Requested() == warmed);
 	const auto saved = WaterPerformanceSettings::Applied();
 	for (unsigned attempt = 0; attempt < 4; ++attempt) {
 		if (attempt == 1) CHECK(frame->Resize(WIDTH + 1, HEIGHT + 1));
@@ -415,8 +433,6 @@ float4 main() : SV_Target {
 			const bool split = scaled && openPixel && attempt == 0;
 			const bool overlap = scaled && openPixel && attempt == 1;
 			if (split || overlap) {
-				SdlPipelineKey openKey = key;
-				openKey.PixelShader = openPixel;
 				SdlRecordedDraw open = draw;
 				open.Scissor[2] = splitX;
 				if (overlap) memset(frame->Stage(36, open.VertexOffset), 0, 36);
@@ -428,6 +444,8 @@ float4 main() : SV_Target {
 					draw.Scissor[2] -= splitX;
 				}
 			}
+			CHECK(cache.Pipelines_Built() == warmed);
+			CHECK(frame->Water_Depth_Pipelines() == warmedDepth);
 			frame->Record_Draw(draw);
 			std::vector<uint8_t> pixels;
 			CHECK(frame->Read_Back(scene.Colour, scene.Width, scene.Height, pixels));

@@ -465,6 +465,8 @@ SdlGpuFrame::~SdlGpuFrame()
 	if (GammaPixel != NULL) SDL_ReleaseGPUShader(GpuDevice, GammaPixel);
 	if (RampTexture != NULL) SDL_ReleaseGPUTexture(GpuDevice, RampTexture);
 	if (PointSampler != NULL) SDL_ReleaseGPUSampler(GpuDevice, PointSampler);
+	for (auto *pipeline : WaterDepthPipelines)
+		if (pipeline) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, pipeline);
 	if (WaterDepthPixel) SDL_ReleaseGPUShader(GpuDevice, WaterDepthPixel);
 	if (WaterCompositePixel) SDL_ReleaseGPUShader(GpuDevice, WaterCompositePixel);
 	if (WaterLinearSampler) SDL_ReleaseGPUSampler(GpuDevice, WaterLinearSampler);
@@ -649,12 +651,15 @@ void SdlGpuFrame::Release_Water_Shading_Target(WaterShadingTarget &target)
 {
 	if (target.Surface.Colour) SDL_ReleaseGPUTexture(GpuDevice, target.Surface.Colour);
 	if (target.Surface.Depth) SDL_ReleaseGPUTexture(GpuDevice, target.Surface.Depth);
-	if (target.LoadDepth) SDL_ReleaseGPUGraphicsPipeline(GpuDevice, target.LoadDepth);
 	target = {};
 }
 
-bool SdlGpuFrame::Create_Water_Shading_Target(WaterShadingTarget &target, unsigned format, unsigned divisor)
+bool SdlGpuFrame::Prepare_Water_Shading_Pipelines(unsigned format)
 {
+	if (!DepthSampleable || (format != BACK_BUFFER_FORMAT && format != SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT))
+		return false;
+	auto &loadDepth = WaterDepthPipelines[format != BACK_BUFFER_FORMAT];
+	if (loadDepth) return true;
 	if (!Create_Scene_Depth_Pipeline()) return false;
 	auto pixel = [&](SDL_GPUShader *&shader, const char *source) {
 		if (shader) return true;
@@ -676,6 +681,29 @@ bool SdlGpuFrame::Create_Water_Shading_Target(WaterShadingTarget &target, unsign
 		if (!WaterLinearSampler) return false;
 	}
 
+	SDL_GPUColorTargetDescription colour = {};
+	colour.format = (SDL_GPUTextureFormat)format;
+	colour.blend_state.enable_color_write_mask = true;
+	colour.blend_state.color_write_mask = 0;
+	SDL_GPUGraphicsPipelineCreateInfo info = {};
+	info.vertex_shader = SceneDepthVertex;
+	info.fragment_shader = WaterDepthPixel;
+	info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+	info.depth_stencil_state.enable_depth_test = info.depth_stencil_state.enable_depth_write = true;
+	info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_ALWAYS;
+	info.target_info.color_target_descriptions = &colour;
+	info.target_info.num_color_targets = 1;
+	info.target_info.has_depth_stencil_target = true;
+	info.target_info.depth_stencil_format = (SDL_GPUTextureFormat)DepthFormat;
+	loadDepth = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
+	return loadDepth != nullptr;
+}
+
+bool SdlGpuFrame::Create_Water_Shading_Target(WaterShadingTarget &target, unsigned format, unsigned divisor)
+{
+	// Texture storage can be retired when the camera leaves the water.
+	// The depth pass remains available for the next view at either scale.
+	target.LoadDepth = WaterDepthPipelines[format != BACK_BUFFER_FORMAT];
 	SdlTarget &surface = target.Surface;
 	const SdlTarget scene = Scene_Target();
 	surface.Width = (scene.Width + divisor - 1) / divisor;
@@ -693,24 +721,22 @@ bool SdlGpuFrame::Create_Water_Shading_Target(WaterShadingTarget &target, unsign
 	texture.format = (SDL_GPUTextureFormat)DepthFormat;
 	texture.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
 	surface.Depth = SDL_CreateGPUTexture(GpuDevice, &texture);
-	if (!surface.Colour || !surface.Depth) return false;
+	return surface.Colour && surface.Depth;
+}
 
-	SDL_GPUColorTargetDescription colour = {};
-	colour.format = (SDL_GPUTextureFormat)format;
-	colour.blend_state.enable_color_write_mask = true;
-	colour.blend_state.color_write_mask = 0;
-	SDL_GPUGraphicsPipelineCreateInfo info = {};
-	info.vertex_shader = SceneDepthVertex;
-	info.fragment_shader = WaterDepthPixel;
-	info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-	info.depth_stencil_state.enable_depth_test = info.depth_stencil_state.enable_depth_write = true;
-	info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_ALWAYS;
-	info.target_info.color_target_descriptions = &colour;
-	info.target_info.num_color_targets = 1;
-	info.target_info.has_depth_stencil_target = true;
-	info.target_info.depth_stencil_format = texture.format;
-	target.LoadDepth = SDL_CreateGPUGraphicsPipeline(GpuDevice, &info);
-	return target.LoadDepth != nullptr;
+bool SdlGpuFrame::Water_Shading_Keys(const SdlPipelineKey &key, SdlPipelineKey &shade, SdlPipelineKey &composite)
+{
+	if (!Prepare_Water_Shading_Pipelines(key.ColourFormat)) return false;
+	shade = key;
+	shade.BlendEnable = true;
+	shade.SourceColour = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+	shade.SourceAlpha = SDL_GPU_BLENDFACTOR_ONE;
+	shade.DestinationColour = shade.DestinationAlpha = SDL_GPU_BLENDFACTOR_ZERO;
+	shade.ColourOperation = shade.AlphaOperation = SDL_GPU_BLENDOP_ADD;
+	shade.WriteMask = 0xf;
+	composite = key;
+	composite.PixelShader = WaterCompositePixel;
+	return true;
 }
 
 const SdlTarget *SdlGpuFrame::Prepare_Water_Shading(const SdlTarget &target, SdlPipelineCache &cache,
@@ -731,21 +757,15 @@ const SdlTarget *SdlGpuFrame::Prepare_Water_Shading(const SdlTarget &target, Sdl
 	auto &layer = Water_Shading_Target(target, divisor);
 	if (layer.Failed) return nullptr;
 	const bool firstUse = !layer.LoadDepth;
-	if (firstUse && !Create_Water_Shading_Target(layer, format, divisor)) {
+	SdlPipelineKey shade, composite;
+	if (!Water_Shading_Keys(key, shade, composite) ||
+		(firstUse && !Create_Water_Shading_Target(layer, format, divisor))) {
 		fprintf(stderr, "SdlGpuFrame: using full water shading for format %u: %s\n", format, SDL_GetError());
 		Release_Water_Shading_Target(layer);
 		layer.Failed = true;
 		return nullptr;
 	}
 
-	SdlPipelineKey shade = key, composite = key;
-	shade.BlendEnable = true;
-	shade.SourceColour = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
-	shade.SourceAlpha = SDL_GPU_BLENDFACTOR_ONE;
-	shade.DestinationColour = shade.DestinationAlpha = SDL_GPU_BLENDFACTOR_ZERO;
-	shade.ColourOperation = shade.AlphaOperation = SDL_GPU_BLENDOP_ADD;
-	shade.WriteMask = 0xf;
-	composite.PixelShader = WaterCompositePixel;
 	auto *material = cache.Pipeline(shade);
 	auto *resolve = cache.Pipeline(composite);
 	if (!material || !resolve) return nullptr;

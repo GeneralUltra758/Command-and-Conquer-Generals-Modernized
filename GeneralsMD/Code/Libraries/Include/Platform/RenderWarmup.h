@@ -61,8 +61,10 @@ struct RenderWarmupOptions
     bool MainLevel = false;
     bool OtherLevels = false;
     bool Rivers = false;
+    bool RiverFft = false;
     bool AircraftRipples = false;
     bool OpenSea = false;
+    bool FloodGrid = false;
 };
 
 #if !defined(ZH_RENDERER_SDL_GPU)
